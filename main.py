@@ -68,7 +68,18 @@ print(json.dumps(parsed_article, indent=2, ensure_ascii=False))
 output_path = Path("data/processed/KB0098389.json")
 output_path.parent.mkdir(parents=True, exist_ok=True)
 
-with output_path.open("x", encoding="utf-8") as file:
-    json.dump(parsed_article, file, indent=2, ensure_ascii=False)
+if output_path.exists():
+    with output_path.open(encoding="utf-8") as file:
+        existing_article = json.load(file)
 
-print(f"\nSaved parsed article to: {output_path}")
+    if existing_article != parsed_article:
+        raise FileExistsError(
+            f"Existing processed output differs: {output_path}. Nothing was overwritten."
+        )
+
+    print("\nProcessed file already matches; no changes made.")
+else:
+    with output_path.open("x", encoding="utf-8") as file:
+        json.dump(parsed_article, file, indent=2, ensure_ascii=False)
+
+    print(f"\nSaved parsed article to: {output_path}")
