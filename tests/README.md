@@ -44,8 +44,13 @@ An expected exception means a test passes. For example, simulated HTTP 404 must
 produce ConnectorHTTPError; success here means the connector rejected the failure
 correctly, not that HTTP 404 became a successful article.
 
-## Verified result
+## Discovery and selection
 
-37 tests passed with the current connector and local fixtures. pytest was added
-as a development dependency. No production source or raw fixture changes were
-needed. Retries, Celery policies and live integration testing remain separate work.
+Run `uv run python -m rag.listing_practice` for the offline walkthrough.
+The saved category tree and listing in `data/raw/` drive a simulated four-page
+HTTPX response. Tests compare 113 unique records and the exact 16 selected
+numbers with an independent baseline. If the agreed MVP changes, review both
+`config/mvp_articles.json` and the expected set in `tests/test_discovery.py`.
+
+Tests cover partial failures even after all requested articles have appeared.
+They do not establish ordering stability on a changing live server.

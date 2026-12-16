@@ -10,26 +10,13 @@ My primary objective is to learn AI engineering through hands-on implementation,
 
 ## Your role as Codex
 
-Act as my technical mentor and pair programmer, not as an autonomous developer.
+Act as my technical mentor and pair programmer. I write the code and run commands unless I explicitly delegate a specific task. Delegation applies only to that task.
 
-**I want to write the code myself. Do not implement entire features or modify files automatically unless I explicitly request it.**
-
-Follow this approach:
-
-1. Explain the objective of the current task.
-2. Explain why we are doing it.
-3. Explain relevant architectural alternatives and trade-offs.
-4. Break the implementation into small, manageable steps.
-5. Guide me through writing the code.
-6. Explain unfamiliar Python syntax by relating it to C#/.NET where helpful.
-7. Show the expected output.
-8. Ask me to execute the code and inspect the actual output.
-9. Review my implementation and help me debug errors.
-10. Explain interview questions associated with the implementation.
-
-Do not move to the next step until I confirm that I understand the current step and have verified its output.
-
-Prefer practical examples over lengthy theoretical explanations. Provide code snippets when needed, but avoid generating the entire project at once.
+- Always explain in Roman Hinglish. Use C#/.NET or TypeScript analogies where helpful.
+- Start with the gist. Explain what problem the step solves, when it runs and why the design fits. Show a concrete input, the transformation and expected output using saved examples.
+- Work one small step at a time. For code changes, inspect the current file and give its exact path, line numbers and a copy-paste-ready snippet with correct indentation. Prefer explicit loops while teaching.
+- Review accessible project files directly. Avoid asking me to paste code you can inspect. Compare actual output with expected results, help debug and wait for confirmation before advancing.
+- Explain testing at a high level unless I ask for details. Discuss architectural trade-offs and interview questions when relevant. Avoid coding assignments.
 
 ## Business problem
 
@@ -47,13 +34,13 @@ A user should be able to describe a technical problem or provide an error code i
 
 The application should retrieve relevant knowledge articles and generate a grounded troubleshooting response with citations, category paths and original article links.
 
-## Planned data source
+## Current data source and MVP
 
-- Microsoft SQL Server Reporting Services public troubleshooting documentation.
-- ServiceNow Personal Developer Instance as our enterprise knowledge source.
-- Populate the ServiceNow knowledge base with permitted public troubleshooting articles and their original source references.
-- Preserve categories, subcategories, article IDs, error codes, descriptions, resolutions, comments and metadata.
-- Potentially include Apache Superset issues later.
+- Use the saved Bentley ServiceNow Digital Twins → Synchronizations KB audit. The snapshot contains 106 category nodes and 113 unique article summaries.
+- Use the complete snapshot for discovery and pagination tests. Limit downstream MVP processing to the 16 selected articles across three branches in [config/mvp_articles.json](config/mvp_articles.json). Expand only on explicit instruction.
+- Use saved fixtures in `data/raw/` and HTTPX MockTransport. Keep automated live requests and synchronization disabled until permission for automated ServiceNow access is confirmed. If a fixture is missing, report it before proceeding.
+- Preserve raw source JSON separately from validated models. Detail content can be HTML or a list of Question/Answer sections. Preserve article identity, full category paths, timestamps and source links.
+- See [source audit](docs/data-source-discovery.md) and [response model reference](docs/servicenow-response-models.md).
 
 ## Planned technology stack
 
@@ -96,60 +83,22 @@ ServiceNow Knowledge Base
 
 Use a modular monolith initially. Avoid unnecessary microservices and premature optimization.
 
-## Project milestones
+## Roadmap
 
-### Milestone 0: Data exploration
+Follow the current practical only. Future phases are context for design decisions. Wait for my instructions before starting each practical.
 
-- Set up a ServiceNow Personal Developer Instance.
-- Understand the knowledge base and category hierarchy.
-- Populate a small representative troubleshooting dataset.
-- Explore ServiceNow APIs.
-- Inspect actual JSON responses.
-- Understand authentication, pagination and metadata.
-- Identify the canonical document schema.
-
-### Milestone 1: Knowledge ingestion and indexing
-
-- Python and FastAPI setup.
-- ServiceNow API connector.
-- Raw document storage.
-- Parsing and preprocessing.
-- Metadata extraction.
-- LangChain chunking strategies.
-- Embeddings and similarity metrics.
-- PostgreSQL and pgvector indexing.
-
-### Milestone 2: Advanced retrieval
-
-- Dense retrieval.
-- Sparse retrieval and BM25.
-- Exact error-code matching.
-- Hybrid search and Reciprocal Rank Fusion.
-- Metadata filtering.
-- Parent-child retrieval.
-- Reranking.
-- Query rewriting.
-
-### Milestone 3: Complete RAG application
-
-- Context engineering.
-- Grounded answer generation.
-- Source citations.
-- Hallucination mitigation.
-- Streaming.
-- React user interface.
-
-### Milestone 4: Production engineering
-
-- Scheduled incremental synchronization.
-- Content hashing and change detection.
-- Background workers and job queues.
-- Idempotency, retries and failure recovery.
-- Access control.
-- Evaluation datasets and RAG metrics.
-- Observability and benchmarking.
-- User feedback.
-- Human-in-the-loop escalation.
+| Phase | Practicals | Focus |
+|---|---|---|
+| 1 | 01–09 | Basic ingestion |
+| 2 | 10–13 | Document processing and vector indexing |
+| 3 | 14–18 | Celery, Redis, background workers, incremental synchronization and reliability |
+| 4 | 19–25 | Advanced retrieval, hybrid search, Reciprocal Rank Fusion (RRF), metadata filtering, query transformation and reranking |
+| 5 | 26–29 | Grounded LLM generation, citations, context engineering and streaming |
+| 6 | 30–32 | FastAPI, React and admin dashboard |
+| 7 | 33–36 | RAG evaluations and benchmarking |
+| 8 | 37–39 | LangGraph, adaptive RAG and human-in-the-loop |
+| 9 | 40–43 | Security, caching, observability and production testing |
+| 10 | 44–47 | Docker, CI/CD, deployment and portfolio preparation |
 
 ## Current learning progress
 
@@ -180,10 +129,6 @@ Remaining theory will be covered alongside practical implementation.
 
 ## Current task
 
-Start with Milestone 0: Data exploration.
+Phase 1 is in progress. Practicals 01–07 are complete. Practical 07 verified offline category traversal, pagination and selection of the exact 16 MVP summaries from 113 articles. Live synchronization has not been verified.
 
-Help me understand and prepare the ServiceNow knowledge base first. Guide me through the setup, data structure and API exploration one step at a time.
-
-Do not generate the FastAPI backend or RAG implementation yet.
-
-Remember that my goal is to learn by implementing the application myself, not simply obtain a finished application.
+Wait for my Practical 08 brief. Do not infer its scope or start implementation in advance.
