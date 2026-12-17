@@ -16,6 +16,7 @@ from rag.models import (
     ArticleListResponse,
     ArticleResponse,
     ArticleSummary,
+    CategoryNode,
 )
 
 
@@ -68,6 +69,41 @@ class ServiceNowConnector:
             )
 
         return payload
+
+    def get_category_tree(
+        self, *, portal_id: str, knowledge_base_id: str, category_id: str
+    ) -> CategoryNode:
+        payload = self._request_json(
+            "/api/now/sp/page",
+            resource="category tree",
+            params={
+                "id": "kb_category",
+                "sysparm_portal": portal_id,
+                "kb_id": knowledge_base_id,
+                "kb_category": category_id,
+            },
+        )
+        # Portal layout can change. Select by ID, never by widget position.
+        try:
+            nodes = payload["result"]["containers"]
+            for key in ("rows", "columns", "widgets"):
+                children = []
+                for node in nodes:
+                    children.extend(node.get(key, []))
+                nodes = children
+
+            for item in nodes:
+                widget = item.get("widget") or {}
+                data = widget.get("data") or {}
+                categories = data.get("categories")
+                if not isinstance(categories, list):
+                    continue
+                for category in categories:
+                    if isinstance(category, dict) and category.get("value") == category_id:
+                        return CategoryNode.model_validate(category)
+        except (KeyError, AttributeError, TypeError, ValidationError) as error:
+            raise ConnectorResponseError("Invalid portal category tree.") from error
+        raise ConnectorResponseError("Requested category missing from portal.")
 
     def get_article(self, article_number: str) -> ArticleFetchResult:
         path = f"/api/sn_km_api/knowledge/articles/{article_number}"

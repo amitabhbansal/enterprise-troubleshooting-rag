@@ -1,9 +1,8 @@
-"""Offline contract checks for the connector using the saved audit responses."""
+"""Offline contract checks for the connector using synthetic HTTP responses."""
 
 from copy import deepcopy
 from json import JSONDecodeError
 import json
-from pathlib import Path
 from typing import Any, Callable
 
 import httpx
@@ -20,16 +19,11 @@ from rag.models import ArticleFetchResult, ContentSection, KnowledgeArticle
 from rag.servicenow import ServiceNowConnector
 
 
-RAW_DIRECTORY = Path(__file__).resolve().parent.parent / "data" / "raw"
+from tests.samples import detail
+
 BASE_URL = "https://servicenow.test"
 ARTICLE_NUMBER = "KB0098389"
 ARTICLE_PATH = f"/api/sn_km_api/knowledge/articles/{ARTICLE_NUMBER}"
-
-
-def load_saved_response(filename: str) -> dict[str, Any]:
-    """Read fixtures only; tests never change or regenerate these files."""
-    with (RAW_DIRECTORY / filename).open(encoding="utf-8") as file:
-        return json.load(file)
 
 
 def mock_client(
@@ -48,7 +42,7 @@ def mock_client(
 def test_success_preserves_raw_response_and_validates_content(
     article_number: str,
 ) -> None:
-    payload = load_saved_response(f"{article_number}.json")
+    payload = detail(article_number)
     original_payload = deepcopy(payload)
     requests: list[httpx.Request] = []
 
@@ -94,7 +88,7 @@ def test_success_preserves_raw_response_and_validates_content(
 
 
 def test_constructor_does_not_send_requests_and_client_can_be_reused() -> None:
-    payload = load_saved_response(f"{ARTICLE_NUMBER}.json")
+    payload = detail(ARTICLE_NUMBER)
     requests: list[httpx.Request] = []
 
     def handle_request(request: httpx.Request) -> httpx.Response:
@@ -190,8 +184,8 @@ def test_valid_json_must_be_an_object(payload: object) -> None:
             ServiceNowConnector(client).get_article(ARTICLE_NUMBER)
 
 
-def test_http_200_source_error_uses_the_saved_audit_payload() -> None:
-    payload = load_saved_response("servicenow_not_found.json")
+def test_http_200_source_error_is_detected() -> None:
+    payload = {"result": {"error_msg": "Knowledge article not found"}}
 
     def handle_request(request: httpx.Request) -> httpx.Response:
         return httpx.Response(200, json=payload)
@@ -220,7 +214,7 @@ def test_invalid_wrapper_is_a_schema_error(payload: dict[str, Any]) -> None:
     "field", ["number", "sys_id", "short_description", "language", "content"]
 )
 def test_missing_required_field_retains_validation_details(field: str) -> None:
-    payload = load_saved_response(f"{ARTICLE_NUMBER}.json")
+    payload = detail(ARTICLE_NUMBER)
     del payload["result"][field]
 
     def handle_request(request: httpx.Request) -> httpx.Response:
@@ -237,7 +231,7 @@ def test_missing_required_field_retains_validation_details(field: str) -> None:
 
 @pytest.mark.parametrize("invalid_content", [123, {"unexpected": "object"}])
 def test_invalid_content_fails_both_union_options(invalid_content: object) -> None:
-    payload = load_saved_response(f"{ARTICLE_NUMBER}.json")
+    payload = detail(ARTICLE_NUMBER)
     payload["result"]["content"] = invalid_content
 
     def handle_request(request: httpx.Request) -> httpx.Response:
@@ -254,7 +248,7 @@ def test_invalid_content_fails_both_union_options(invalid_content: object) -> No
 
 @pytest.mark.parametrize("field", ["label", "content", "column", "type"])
 def test_structured_sections_are_validated(field: str) -> None:
-    payload = load_saved_response("KB0042644.json")
+    payload = detail("KB0042644")
     payload["result"]["content"][0][field] = 123
 
     def handle_request(request: httpx.Request) -> httpx.Response:

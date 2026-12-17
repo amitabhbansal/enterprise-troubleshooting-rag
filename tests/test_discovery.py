@@ -1,4 +1,3 @@
-import json
 from pathlib import Path
 
 import httpx
@@ -11,11 +10,12 @@ from rag.exceptions import (
     ConnectorHTTPError,
     ConnectorResponseError,
 )
-from rag.models import ArticleAllowlist, CategoryNode
+from rag.models import ArticleAllowlist
 from rag.servicenow import ServiceNowConnector
 
+from tests.samples import category_tree, listing_data
+
 ROOT = Path(__file__).resolve().parents[1]
-RAW = ROOT / "data/raw"
 # Independent baseline for the agreed MVP, separate from runtime configuration.
 EXPECTED = {
     "KB0098389", "KB0098347", "KB0098413", "KB0098400", "KB0098387",
@@ -27,23 +27,20 @@ EXPECTED = {
 
 @pytest.fixture
 def listing():
-    return json.loads((RAW / "rag-scope-fields.json").read_bytes())["result"]
+    return listing_data()
 
 
 @pytest.fixture
 def paths():
-    tree = CategoryNode.model_validate_json((RAW / "rag-tree.json").read_bytes())
+    tree = category_tree()
     result = {}
     collect_category_paths(tree, [], result)
     return result
 
 
 def test_full_discovery_and_exact_selection(listing, paths):
-    assert len(paths) == 106
-    assert paths["013eeaac1bb58690f3fc5287624bcb77"] == [
-        "Synchronizations KB", "Synchronization Knowledge Base",
-        "Status Details", "Failed to Access Data Source",
-    ]
+    assert len(paths) == 3
+    assert paths["leaf"] == ["Root", "Branch", "Leaf"]
     calls = []
     meta = listing["meta"]
 
@@ -90,7 +87,7 @@ def test_invalid_allowlist(values):
 
 
 def test_duplicate_category():
-    tree = CategoryNode.model_validate_json((RAW / "rag-tree.json").read_bytes())
+    tree = category_tree()
     tree.subcategories.append(tree.subcategories[0])
     with pytest.raises(ConnectorResponseError, match="Duplicate category"):
         collect_category_paths(tree, [], {})

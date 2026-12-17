@@ -13,7 +13,7 @@ My primary objective is to learn AI engineering through hands-on implementation,
 Act as my technical mentor and pair programmer. I write the code and run commands unless I explicitly delegate a specific task. Delegation applies only to that task.
 
 - Always explain in Roman Hinglish. Use C#/.NET or TypeScript analogies where helpful.
-- Start with the gist. Explain what problem the step solves, when it runs and why the design fits. Show a concrete input, the transformation and expected output using saved examples.
+- Start with the gist. Explain what problem the step solves, when it runs and why the design fits. Show a concrete input, the transformation and expected output using short inline examples.
 - Work one small step at a time. For code changes, inspect the current file and give its exact path, line numbers and a copy-paste-ready snippet with correct indentation. Prefer explicit loops while teaching.
 - Review accessible project files directly. Avoid asking me to paste code you can inspect. Compare actual output with expected results, help debug and wait for confirmation before advancing.
 - Explain testing at a high level unless I ask for details. Discuss architectural trade-offs and interview questions when relevant. Avoid coding assignments.
@@ -36,9 +36,10 @@ The application should retrieve relevant knowledge articles and generate a groun
 
 ## Current data source and MVP
 
-- Use the saved Bentley ServiceNow Digital Twins → Synchronizations KB audit. The snapshot contains 106 category nodes and 113 unique article summaries.
-- Use the complete snapshot for discovery and pagination tests. Limit downstream MVP processing to the 16 selected articles across three branches in [config/mvp_articles.json](config/mvp_articles.json). Expand only on explicit instruction.
-- Use saved fixtures in `data/raw/` and HTTPX MockTransport. Keep automated live requests and synchronization disabled until permission for automated ServiceNow access is confirmed. If a fixture is missing, report it before proceeding.
+- The user confirmed Bentley ServiceNow access for MVP ingestion. Use the live Digital Twins → Synchronizations KB APIs in development. The audit observed 106 category nodes and 113 summaries. Discover current counts on each run.
+- Fetch details only for the 16 articles in [config/mvp_articles.json](config/mvp_articles.json). Expand only on explicit instruction.
+- Send responses through validation in memory and persist them directly to PostgreSQL. Do not require or create local raw or processed article files. Keep teaching examples in docs.
+- Use synthetic HTTPX MockTransport responses only in automated tests. Keep test writes isolated from development records.
 - Preserve raw source JSON separately from validated models. Detail content can be HTML or a list of Question/Answer sections. Preserve article identity, full category paths, timestamps and source links.
 - See [source audit](docs/data-source-discovery.md) and [response model reference](docs/servicenow-response-models.md).
 
@@ -129,8 +130,4 @@ Remaining theory will be covered alongside practical implementation.
 
 ## Current task
 
-Phase 1 is in progress. Practicals 01–08 are complete. Practical 07 verified offline category traversal, pagination and selection of the exact 16 MVP summaries from 113 articles. Live synchronization has not been verified.
-
-Practical 08 verified PostgreSQL persistence on Neon for 106 categories and the two available MVP details. See [progress and architecture decisions](docs/practical-08.md). No live ServiceNow fetches.
-
-Wait for my Practical 09 brief. Do not infer its scope or start implementation in advance.
+Phase 1, Practical 09 — [Ingestion orchestrator](docs/practical-09.md). Practicals 01–08 are complete. See [PostgreSQL decisions](docs/practical-08.md). Keep ingestion manually triggered. Leave parsing, scheduling and later phases for their own practicals.

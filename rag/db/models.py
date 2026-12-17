@@ -73,3 +73,100 @@ class RawDocument(Base):
     content_hash: Mapped[str] = mapped_column(String(64))
     fetched_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
     stored_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+
+class IngestionRun(Base):
+    """One ingestion run. The caller owns the transaction for each update."""
+
+    __tablename__ = "ingestion_runs"
+    __table_args__ = (
+        CheckConstraint("mode IN ('fixture', 'live')", name="ck_run_mode"),
+        CheckConstraint(
+            "status IN ('RUNNING', 'COMPLETED', 'PARTIAL', 'FAILED')",
+            name="ck_run_status",
+        ),
+        CheckConstraint(
+            "(status = 'RUNNING' AND finished_at IS NULL) OR "
+            "(status <> 'RUNNING' AND finished_at IS NOT NULL AND finished_at >= started_at)",
+            name="ck_run_timestamps",
+        ),
+        CheckConstraint(
+            "discovered_count >= selected_count AND selected_count >= "
+            "successful_count + failed_attempts + skipped_count AND "
+            "successful_count >= 0 AND failed_attempts >= 0 AND skipped_count >= 0",
+            name="ck_run_counts",
+        ),
+        CheckConstraint(
+            "status <> 'COMPLETED' OR (selected_count > 0 AND successful_count = selected_count)",
+            name="ck_run_complete",
+        ),
+        CheckConstraint(
+            "status <> 'PARTIAL' OR (successful_count > 0 AND successful_count < selected_count "
+            "AND successful_count + failed_attempts + skipped_count = selected_count)",
+            name="ck_run_partial",
+        ),
+        CheckConstraint("allow_partial OR skipped_count = 0", name="ck_run_skip_policy"),
+        Index("ix_run_source_started", "source_instance", "kb_id", "started_at"),
+    )
+
+    id: Mapped[int] = mapped_column(BigInteger, Identity(), primary_key=True)
+    source_instance: Mapped[str]
+    kb_id: Mapped[str]
+    mode: Mapped[str] = mapped_column(server_default="live")
+    allow_partial: Mapped[bool] = mapped_column(server_default="false")
+    status: Mapped[str] = mapped_column(server_default="RUNNING")
+    started_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    finished_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    discovered_count: Mapped[int] = mapped_column(server_default="0")
+    selected_count: Mapped[int] = mapped_column(server_default="0")
+    successful_count: Mapped[int] = mapped_column(server_default="0")
+    failed_attempts: Mapped[int] = mapped_column(server_default="0")
+    skipped_count: Mapped[int] = mapped_column(server_default="0")
+    details: Mapped[dict[str, Any]] = mapped_column(JSONB, server_default="{}")
+
+    def _require_running(self) -> None:
+        if self.status != "RUNNING":
+            raise ValueError("Only a persisted RUNNING run can be updated")
+
+    def record_selection(self, discovered: int, selected: list[str]) -> None:
+        """Call only after the discovery generator finishes successfully."""
+        self._require_running()
+        if self.selected_count or not selected or len(set(selected)) != len(selected):
+            raise ValueError("Expected a single nonempty selection of unique numbers")
+        if discovered < len(selected):
+            raise ValueError("Selection exceeds discovery count")
+        self.discovered_count = discovered
+        self.selected_count = len(selected)
+        self.details = {"selected": list(selected), "outcomes": {}}
+
+    def record_article(self, number: str, *, error_code: str | None = None) -> None:
+        """Record a success in the write transaction or a failure after rollback."""
+        self._require_running()
+        outcomes = self.details.get("outcomes", {}).copy()
+        if number not in self.details.get("selected", []) or number in outcomes:
+            raise ValueError("Article is not pending")
+        if error_code is None:
+            self.successful_count += 1
+            outcomes[number] = {"status": "SUCCESS"}
+        else:
+            self.failed_attempts += 1
+            outcomes[number] = {"status": "FAILED", "code": error_code}
+        self.details = {**self.details, "outcomes": outcomes}
+
+    def fail(self, code: str) -> None:
+        """Use a short reason code, never an exception message or a raw payload."""
+        self._require_running()
+        self.details = {**self.details, "failure": code}
+        self.status = "FAILED"
+        self.finished_at = func.clock_timestamp()
+
+    def finish(self) -> None:
+        self._require_running()
+        accounted = self.successful_count + self.failed_attempts + self.skipped_count
+        if not self.selected_count or accounted != self.selected_count:
+            raise ValueError("Cannot finalize an incomplete selection")
+        if not self.successful_count:
+            self.fail("no_successful_articles")
+            return
+        self.status = "COMPLETED" if self.successful_count == self.selected_count else "PARTIAL"
+        self.finished_at = func.clock_timestamp()

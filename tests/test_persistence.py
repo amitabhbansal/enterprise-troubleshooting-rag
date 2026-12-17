@@ -1,19 +1,13 @@
 """Opt-in real PostgreSQL checks. All DDL and test rows roll back together."""
-import os
 from copy import deepcopy
-from uuid import uuid4
 
 import pytest
-from alembic import command
-from alembic.config import Config
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
-from sqlalchemy.schema import CreateSchema
 
-from rag.db.models import Category, Document, RawDocument
+from rag.db.models import Category, Document, IngestionRun, RawDocument
 from rag.db.repository import AUDIT_INSTANCE, digest, save_article, save_categories
-from rag.db.session import create_db_engine
-from rag.db_practice import PROJECT, load_fixtures
+from tests.samples import sample_records
 from rag.models import ArticleResponse
 
 
@@ -23,39 +17,20 @@ def test_digest_is_deterministic():
 
 
 @pytest.fixture(scope="module")
-def database():
-    if os.getenv("RUN_POSTGRES_TESTS") != "1":
-        pytest.skip("Set RUN_POSTGRES_TESTS=1 for isolated PostgreSQL checks")
-    tree, kb_id, fixtures = load_fixtures()
-    engine = create_db_engine()
-    try:
-        with engine.connect() as conn:
-            transaction = conn.begin()
-            try:
-                schema = "test_rag_" + uuid4().hex
-                conn.execute(CreateSchema(schema))
-                conn.exec_driver_sql(f"SET LOCAL search_path TO {schema}")
-                if conn.exec_driver_sql("select current_schema()").scalar_one() != schema:
-                    raise RuntimeError("Test schema isolation failed")
-                config = Config(str(PROJECT / "alembic.ini"))
-                config.attributes["connection"] = conn
-                command.upgrade(config, "head")
-                with Session(conn, join_transaction_mode="create_savepoint") as session:
-                    paths = save_categories(session, AUDIT_INSTANCE, kb_id, tree)
-                    session.commit()
-                yield conn, kb_id, paths, fixtures
-            finally:
-                transaction.rollback()
-    finally:
-        engine.dispose()
+def database(isolated_database):
+    tree, kb_id, samples = sample_records()
+    with Session(isolated_database, join_transaction_mode="create_savepoint") as session:
+        paths = save_categories(session, AUDIT_INSTANCE, kb_id, tree)
+        session.commit()
+    return isolated_database, kb_id, paths, samples
 
 
 @pytest.fixture
 def store(database):
-    conn, kb_id, paths, fixtures = database
+    conn, kb_id, paths, samples = database
     with Session(conn, join_transaction_mode="create_savepoint") as session:
         records = []
-        for summary, fetched, when in deepcopy(fixtures):
+        for summary, fetched, when in deepcopy(samples):
             records.append(dict(source=AUDIT_INSTANCE, kb_id=kb_id, summary=summary,
                                 fetched=fetched, fetched_at=when, paths=paths))
         yield session, records
@@ -63,7 +38,7 @@ def store(database):
 
 def test_two_formats_and_repeat_ingestion(store):
     session, records = store
-    assert session.scalar(select(func.count()).select_from(Category)) == 106
+    assert session.scalar(select(func.count()).select_from(Category)) == 3
     for record in records:
         doc_id, version = save_article(session, **record)
         assert version == 1
@@ -133,3 +108,72 @@ def test_rollback_after_snapshot_flush(store):
             raise RuntimeError("simulated write failure")
     for model in (Document, RawDocument):
         assert session.scalar(select(func.count()).select_from(model)) == 0
+
+
+def test_live_run_defaults_and_history(store):
+    session, records = store
+    run = IngestionRun(source_instance=AUDIT_INSTANCE, kb_id=records[0]["kb_id"])
+    session.add(run)
+    session.flush()
+    assert run.mode == "live" and run.status == "RUNNING" and run.finished_at is None
+    run.record_selection(113, [records[0]["summary"].number])
+    run.record_article(records[0]["summary"].number)
+    run.finish()
+    session.flush()
+    session.refresh(run)
+    assert run.started_at <= run.finished_at and run.status == "COMPLETED"
+    with pytest.raises(ValueError, match="RUNNING"):
+        run.finish()
+
+
+def test_discovery_failure_has_no_confirmed_counts(store):
+    session, records = store
+    run = IngestionRun(source_instance=AUDIT_INSTANCE, kb_id=records[0]["kb_id"])
+    session.add(run)
+    session.flush()
+    run.fail("discovery_failed")
+    session.flush()
+    session.refresh(run)
+    assert run.status == "FAILED" and run.details["failure"] == "discovery_failed"
+    assert run.discovered_count == run.selected_count == run.failed_attempts == 0
+
+
+@pytest.mark.parametrize("failures,status", [(0, "COMPLETED"), (1, "PARTIAL"), (2, "FAILED")])
+def test_run_outcomes(store, failures, status):
+    session, records = store
+    run = IngestionRun(source_instance=AUDIT_INSTANCE, kb_id=records[0]["kb_id"])
+    session.add(run)
+    session.flush()
+    numbers = [record["summary"].number for record in records]
+    run.record_selection(2, numbers)
+    with pytest.raises(ValueError, match="incomplete"):
+        run.finish()
+    for index, number in enumerate(numbers):
+        run.record_article(number, error_code="invalid_detail" if index < failures else None)
+    with pytest.raises(ValueError, match="pending"):
+        run.record_article(numbers[0])
+    run.finish()
+    session.flush()
+    session.refresh(run)
+    assert run.status == status
+    assert run.failed_attempts == failures
+    assert run.successful_count == 2 - failures
+    assert len(run.details["outcomes"]) == 2
+
+
+def test_rolled_back_article_does_not_increment_run(store):
+    session, records = store
+    run = IngestionRun(source_instance=AUDIT_INSTANCE, kb_id=records[0]["kb_id"])
+    session.add(run)
+    session.flush()
+    number = records[0]["summary"].number
+    run.record_selection(1, [number])
+    with pytest.raises(RuntimeError):
+        with session.begin_nested():
+            save_article(session, **records[0])
+            run.record_article(number)
+            session.flush()
+            raise RuntimeError("rollback")
+    session.refresh(run)
+    assert run.successful_count == 0 and run.details["outcomes"] == {}
+    assert session.scalar(select(func.count()).select_from(RawDocument)) == 0

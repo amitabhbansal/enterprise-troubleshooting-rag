@@ -1,13 +1,12 @@
 # Practical 08 — ServiceNow se PostgreSQL tak
 
-16 selected summaries mein se do ke paas poora detail JSON hai. Isi liye is practical mein 106 categories, 2 documents aur 2 snapshots save hue. Baaki 14 ke liye placeholder nahi banaya.
+Practical 08 mein humne do article formats se storage verify kiya tha. Current [Practical 09 flow](practical-09.md) poori 16-article shortlist ko target karta hai.
 
 ## Code kahan se padhna hai
 
-1. [db_practice.py, lines 22–47](../rag/db_practice.py) mein `load_fixtures()` tree, listing aur allowlist read karta hai. `select_articles()` pehle poori shortlist check karta hai. Phir sirf KB0098389 aur KB0042644 ke liye `get_article()` call hota hai. HTTPX MockTransport saved JSON deta hai. Live ServiceNow access ki zarurat nahi hai.
-2. [db_practice.py, lines 50–63](../rag/db_practice.py) mein input ready hone ke baad database transaction shuru hoti hai. [save_categories()](../rag/db/repository.py) tree walk karke paths aur parent IDs store karta hai.
-3. [save_article(), line 51](../rag/db/repository.py) listing aur detail match karta hai. Document upsert se local ID milti hai. Latest snapshot compare karke zarurat par naya version insert hota hai. Repository commit nahi karti. Caller ka session block success par commit aur failure par rollback karta hai.
-4. [db_practice.py, line 64](../rag/db_practice.py) nayi session se records read karke original input se compare karta hai. Isse database round trip verify hoti hai.
+1. [Orchestrator](../rag/ingestion/orchestrator.py) live category tree aur listing se shortlist banata hai.
+2. [save_categories()](../rag/db/repository.py) parent IDs aur paths save karta hai.
+3. Har selected article ke liye `get_article()` detail laata hai. `save_article()` identity verify karta hai aur document aur snapshot ek transaction mein save karta hai.
 
 ## Ek real article ki journey
 
@@ -22,7 +21,7 @@
 | Listing link | ?id=kb_article_view&sys_kb_id=953ee66847f102909091861f536d43d5 | documents.original_link |
 | Complete decoded detail response | result ke andar HTML, attachments aur extra fields | raw_documents.raw_payload |
 
-Timestamps ke timezone ki confirmation nahi hai. Dono representations strings mein rakhi hain. `fetched_at` mock fixture read ka UTC time hai. Original ServiceNow download ka time unknown hai. `stored_at` PostgreSQL transaction ka time hai.
+Timestamps ke timezone ki confirmation nahi hai. Dono representations strings mein rakhi hain. `fetched_at` live run mein detail milne ka UTC time hai. `stored_at` PostgreSQL transaction ka time hai.
 
 Citation ko [verified portal](data-source-discovery.md) ke /community route aur matching listing link se resolve kiya hai. Unknown source ya unverified link par citation_url NULL rahega. HTML ke andar ka support link citation ka source nahi hai.
 
@@ -56,7 +55,7 @@ Canonical JSON ke liye keys sort hoti hain, whitespace normalize hota hai aur ar
 
 ### Read-only query
 
-Neon SQL Editor mein is query se dono articles ka path aur version dekh sakte ho.
+Neon SQL Editor mein is query se stored articles ka path aur version dekh sakte ho.
 
 ```sql
 SELECT d.article_number, d.title, c.path, r.version,
@@ -75,8 +74,5 @@ Project root se sirf dedicated development database ke saath run karo. DATABASE_
 ```bash
 uv run alembic upgrade head
 uv run alembic check
-uv run python -m rag.db_practice
 RUN_POSTGRES_TESTS=1 uv run python -m pytest tests -q
 ```
-
-Fixture runner saved audit replay karta hai. Live ya newer data wale database par replay karna purana content nayi version bana sakta hai. Ye scheduled sync nahi hai.

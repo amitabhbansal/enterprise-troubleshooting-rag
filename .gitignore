@@ -12,3 +12,7 @@ __pycache__/
 
 # macOS files
 .DS_Store
+
+# Keep article payloads out of Git
+/data/raw/
+/data/processed/
