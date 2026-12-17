@@ -1,0 +1,2 @@
+Use the project root alembic.ini and the development DATABASE_URL in .env.
+See docs/practical-08.md for migration checks and scope.

@@ -54,3 +54,12 @@ numbers with an independent baseline. If the agreed MVP changes, review both
 
 Tests cover partial failures even after all requested articles have appeared.
 They do not establish ordering stability on a changing live server.
+
+## Practical 08
+
+Default tests stay offline. To include real PostgreSQL, use a dedicated dev
+database with permission to create schemas and run
+`RUN_POSTGRES_TESTS=1 uv run python -m pytest tests -q`. The opt-in suite
+creates a random schema inside a transaction, restricts the local search path
+to it, applies Alembic there and rolls back the entire schema after testing.
+See [the persistence walkthrough](../docs/practical-08.md).

@@ -129,6 +129,8 @@ Remaining theory will be covered alongside practical implementation.
 
 ## Current task
 
-Phase 1 is in progress. Practicals 01–07 are complete. Practical 07 verified offline category traversal, pagination and selection of the exact 16 MVP summaries from 113 articles. Live synchronization has not been verified.
+Phase 1 is in progress. Practicals 01–08 are complete. Practical 07 verified offline category traversal, pagination and selection of the exact 16 MVP summaries from 113 articles. Live synchronization has not been verified.
 
-Wait for my Practical 08 brief. Do not infer its scope or start implementation in advance.
+Practical 08 verified PostgreSQL persistence on Neon for 106 categories and the two available MVP details. See [progress and architecture decisions](docs/practical-08.md). No live ServiceNow fetches.
+
+Wait for my Practical 09 brief. Do not infer its scope or start implementation in advance.
