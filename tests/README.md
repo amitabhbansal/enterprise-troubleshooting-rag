@@ -4,6 +4,8 @@ Run `uv run python -m pytest -q`. Tests build synthetic responses in memory and 
 
 - Connector checks cover HTML, Question/Answer sections and failures.
 - Discovery checks cover pagination, category paths and the exact 16-number selection from 113 synthetic summaries.
+- [Parsing quality checks](test_parsing_quality.py) compare synthetic source HTML and Q&A sections with expected Markdown. Run just these checks with `uv run python -m pytest tests/test_parsing_quality.py -q`. They need no database, network or language model.
+- Table, link, image and parsed document tests cover merged headers, fallback warnings, reference targets, attachment matching and snapshot provenance.
 - PostgreSQL checks cover identity, JSONB, versioning, rollback, repeated ingestion and incomplete or failed runs.
 
 Default tests stay offline. To include real PostgreSQL, use a dedicated dev

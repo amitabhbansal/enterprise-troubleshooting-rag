@@ -4,7 +4,7 @@ from typing import Any
 
 from sqlalchemy import (
     BigInteger, CheckConstraint, DateTime, ForeignKey, ForeignKeyConstraint,
-    Identity, Index, String, UniqueConstraint, func,
+    Identity, Index, String, Text, UniqueConstraint, func,
 )
 from sqlalchemy.dialects.postgresql import ARRAY, JSONB
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
@@ -170,3 +170,34 @@ class IngestionRun(Base):
             return
         self.status = "COMPLETED" if self.successful_count == self.selected_count else "PARTIAL"
         self.finished_at = func.clock_timestamp()
+
+class ParsedDocumentRecord(Base):
+    """One immutable output for a particular source snapshot and parser release."""
+
+    __tablename__ = "parsed_documents"
+    __table_args__ = (
+        ForeignKeyConstraint(
+            ["document_id", "raw_version"],
+            ["raw_documents.document_id", "raw_documents.version"],
+            name="fk_parsed_raw_document",
+        ),
+        UniqueConstraint(
+            "document_id", "raw_version", "parser_version",
+            name="uq_parsed_document_version",
+        ),
+        CheckConstraint("raw_version > 0", name="ck_parsed_raw_version"),
+        CheckConstraint("length(trim(parser_version)) > 0", name="ck_parsed_parser_version"),
+        CheckConstraint("length(trim(markdown_content)) > 0", name="ck_parsed_nonempty_content"),
+        CheckConstraint("jsonb_typeof(document_metadata) = 'object'", name="ck_parsed_metadata"),
+        CheckConstraint("jsonb_typeof(warnings) = 'array'", name="ck_parsed_warnings"),
+    )
+
+    id: Mapped[int] = mapped_column(BigInteger, Identity(), primary_key=True)
+    document_id: Mapped[int] = mapped_column(BigInteger)
+    raw_version: Mapped[int]
+    parser_version: Mapped[str]
+    markdown_content: Mapped[str] = mapped_column(Text)
+    document_metadata: Mapped[dict[str, Any]] = mapped_column(JSONB)
+    warnings: Mapped[list[str]] = mapped_column(JSONB, server_default="[]")
+    parsed_hash: Mapped[str] = mapped_column(String(64))
+    processed_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())

@@ -16,6 +16,12 @@ from rag.models import ArticleFetchResult, ArticleResponse, ArticleSummary, Cate
 AUDIT_INSTANCE = "https://bentleysystems.service-now.com"
 
 
+def resolve_citation(source: str, link: str, sys_id: str) -> str | None:
+    if source == AUDIT_INSTANCE and link == f"?id=kb_article_view&sys_kb_id={sys_id}":
+        return urljoin(source + "/community", link)
+    return None
+
+
 def digest(value: object) -> str:
     encoded = json.dumps(
         value, sort_keys=True, separators=(",", ":"), ensure_ascii=False, allow_nan=False
@@ -70,9 +76,7 @@ def save_article(
     if fetched_at.utcoffset() is None:
         raise ValueError("Fetch time must include a timezone")
 
-    citation = None
-    if source == AUDIT_INSTANCE and summary.link == f"?id=kb_article_view&sys_kb_id={article.sys_id}":
-        citation = urljoin(source + "/community", summary.link)
+    citation = resolve_citation(source, summary.link, article.sys_id)
 
     listing = summary.model_dump(mode="json")
     metadata = dict(

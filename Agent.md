@@ -60,7 +60,7 @@ The application should retrieve relevant knowledge articles and generate a groun
 - Gemini or suitable free-tier/local AI models
 - Pytest
 - Docker
-- Langfuse and RAGAS for observability and evaluation
+- Langfuse for observability and DeepEval for evaluation. Prefer Ollama for model-based checks where feasible.
 
 Prefer established libraries and frameworks instead of implementing everything from scratch.
 
@@ -130,4 +130,6 @@ Remaining theory will be covered alongside practical implementation.
 
 ## Current task
 
-Phase 1, Practical 09 — [Ingestion orchestrator](docs/practical-09.md). Practicals 01–08 are complete. See [PostgreSQL decisions](docs/practical-08.md). Keep ingestion manually triggered. Leave parsing, scheduling and later phases for their own practicals.
+Phase 2, Practicals 01–10 complete. See [ingestion](docs/practical-09.md) and [document processing and verification](docs/practical-10.md). Keep ingestion and processing manually triggered. Wait for the Practical 11 brief before starting chunking.
+
+Build evaluation incrementally. Practical 10 uses deterministic parsing tests. Later, evaluate retrieval and generation independently, then assess the pipeline with actual retrieved context and the RAG triad. At application level, cover correctness, completeness, citation accuracy, safety and operational metrics. Defer DeepEval installation until needed.

@@ -1,0 +1,92 @@
+"""Exercise real PostgreSQL constraints inside the isolated test schema."""
+import pytest
+from sqlalchemy import select
+from sqlalchemy.exc import IntegrityError
+from sqlalchemy.orm import Session
+
+from rag.db.models import ParsedDocumentRecord, RawDocument
+from rag.db.parsed import latest_snapshots, save_parsed_document
+from rag.db.repository import AUDIT_INSTANCE, save_article, save_categories
+from rag.models import ArticleAllowlist
+from rag.processing import __main__ as runner
+from rag.processing.parser import build_parsed_document
+from tests.samples import PAIR, sample_records
+
+
+@pytest.fixture
+def db(isolated_database):
+    boundary = isolated_database.begin_nested()
+    try:
+        tree, kb, records = sample_records()
+        with Session(isolated_database) as session, session.begin():
+            paths = save_categories(session, AUDIT_INSTANCE, kb, tree)
+            for summary, fetched, when in records:
+                save_article(session, source=AUDIT_INSTANCE, kb_id=kb, summary=summary,
+                             fetched=fetched, fetched_at=when, paths=paths)
+        yield isolated_database
+    finally:
+        boundary.rollback()
+
+
+def latest(session):
+    data = latest_snapshots(session, source=AUDIT_INSTANCE, kb_id=runner.KB_ID, numbers=PAIR)
+    return build_parsed_document(**data[PAIR[0]])
+
+
+def test_versions_and_unchanged_raw(db):
+    with Session(db) as session, session.begin():
+        original = latest(session)
+        assert save_parsed_document(session, original)
+        assert not save_parsed_document(session, original)
+        updated = original.model_copy(update={"parser_version": "1.1.0"})
+        assert save_parsed_document(session, updated)
+        with pytest.raises(ValueError, match="output changed"):
+            save_parsed_document(session, original.model_copy(update={"title": "Different"}))
+        tree, kb, records = sample_records()
+        summary, fetched, when = records[0]
+        summary.title = "New snapshot title"
+        paths = save_categories(session, AUDIT_INSTANCE, kb, tree)
+        save_article(session, source=AUDIT_INSTANCE, kb_id=kb, summary=summary,
+                     fetched=fetched, fetched_at=when, paths=paths)
+        new = latest(session)
+        assert new.raw_version == 2 and new.title == summary.title
+        assert save_parsed_document(session, new)
+        stored = session.scalars(select(ParsedDocumentRecord).order_by(ParsedDocumentRecord.id)).all()
+        assert len(stored) == 3
+        assert stored[0].parsed_hash == stored[1].parsed_hash != stored[2].parsed_hash
+        assert stored[0].document_metadata["title"] == original.title
+        assert stored[2].document_metadata["title"] == new.title
+        assert session.get(RawDocument, (original.document_id, 1)).raw_payload == fetched.raw_response
+
+
+def test_foreign_key_requires_exact_snapshot(db):
+    with Session(db) as session:
+        original = latest(session)
+        with pytest.raises(IntegrityError) as error, session.begin_nested():
+            save_parsed_document(session, original.model_copy(update={"raw_version": 2}))
+        assert error.value.orig.sqlstate == "23503"
+
+
+def test_cli_replay_and_missing(db, capsys):
+    selection = ArticleAllowlist(article_numbers=PAIR)
+    assert runner.process_articles(db, selection) == 0
+    assert "inserted 2" in capsys.readouterr().out
+    assert runner.process_articles(db, selection) == 0
+    assert "unchanged 2" in capsys.readouterr().out
+    assert runner.process_articles(db, ArticleAllowlist(article_numbers=["KB0000000"])) == 1
+    assert "missing 1" in capsys.readouterr().out
+
+
+def test_independent_rollback(db, monkeypatch):
+    def fail_after_write(session, document):
+        inserted = save_parsed_document(session, document)
+        if document.article_number == PAIR[0]:
+            raise RuntimeError("forced rollback")
+        return inserted
+
+    monkeypatch.setattr(runner, "save_parsed_document", fail_after_write)
+    assert runner.process_articles(db, ArticleAllowlist(article_numbers=PAIR)) == 1
+    with Session(db) as session:
+        saved = session.scalars(select(ParsedDocumentRecord)).one()
+        assert saved.document_metadata["article_number"] == PAIR[1]
+        assert "## Question" in saved.markdown_content
