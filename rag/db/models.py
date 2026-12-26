@@ -201,3 +201,32 @@ class ParsedDocumentRecord(Base):
     warnings: Mapped[list[str]] = mapped_column(JSONB, server_default="[]")
     parsed_hash: Mapped[str] = mapped_column(String(64))
     processed_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+
+class ChunkRecord(Base):
+    """One ordered chunk of a parsed document for a given chunking configuration."""
+
+    __tablename__ = "chunks"
+    __table_args__ = (
+        UniqueConstraint(
+            "parsed_document_id", "chunker_version", "chunk_size", "encoding_name",
+            "chunk_index", name="uq_chunk_identity",
+        ),
+        CheckConstraint("chunk_index >= 0", name="ck_chunk_index"),
+        CheckConstraint("chunk_size > 0", name="ck_chunk_size"),
+        CheckConstraint("token_count > 0 AND token_count <= chunk_size", name="ck_chunk_token_count"),
+        CheckConstraint("length(trim(content)) > 0", name="ck_chunk_content"),
+        CheckConstraint("jsonb_typeof(chunk_metadata) = 'object'", name="ck_chunk_metadata"),
+    )
+
+    id: Mapped[int] = mapped_column(BigInteger, Identity(), primary_key=True)
+    parsed_document_id: Mapped[int] = mapped_column(BigInteger, ForeignKey("parsed_documents.id"))
+    chunk_index: Mapped[int]
+    chunker_version: Mapped[str]
+    chunk_size: Mapped[int]
+    encoding_name: Mapped[str]
+    content: Mapped[str] = mapped_column(Text)
+    content_hash: Mapped[str] = mapped_column(String(64))
+    token_count: Mapped[int]
+    chunk_metadata: Mapped[dict[str, Any]] = mapped_column(JSONB)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())

@@ -1,0 +1,588 @@
+# Enterprise Troubleshooting RAG Assistant — Interview Guide
+
+**26 December 2026 · Practical 11.10** · [Ingestion](#1-ingestion) · [Database](#2-database-aur-versioning) · [Parsing](#3-parsing) · [Chunking](#4-chunking) · [Verification](#5-verification)
+
+## “Apna project explain karo” — 45-second answer
+
+> Bentley mein maine dekha ki ek synchronization error ka fix dhoondhne ke liye users ko kai lambe articles padhne padte the. Isliye main ek assistant bana raha hoon jo error code se relevant fix aur original article ka link de sake.
+>
+> Apne independent prototype ke liye maine 113 ServiceNow articles mein se 16 representative examples chune. Original JSON aur clean Markdown PostgreSQL mein alag rakhe, taaki parser improve karne par source dobara fetch na karna pade.
+>
+> Ek article mein warning aur solution same heading level par mile. Maine related sections ko saath rakha. Jab ek warning ko multiple chunks mein baantna pada, toh har tukde ko uska error code aur original article ka link diya.
+
+**Current scope** · [Quality audit](practical-11-quality.md) mein 7 chunks ki spacing ka issue mila. Chunker v1.0.1 ne 64 missing word boundaries ko zero kiya. Status REVIEW hai. Retrieval quality abhi measure karni hai.
+
+## 1. Ingestion
+
+### Sirf category ID se saare articles kyun nahi mile?
+
+ServiceNow ka category filter sirf exact category ke articles deta tha. Isliye pehle maine Synchronizations ki poori category tree se IDs nikali. Phir listing ke chaar pages mile (30 + 30 + 30 + 23).
+
+**Regular run mein 113 summaries se 16 detail calls kaise bani?**
+
+```mermaid
+flowchart TD
+    T["Category tree · 106 IDs"] -->|Category filter| L["Listing · 113 summaries"]
+    L -->|KB numbers| M{"MVP list mein hai?"}
+    M -->|Haan · 16| D["Article detail fetch karo"]
+    M -->|Nahi · 97| S["Detail call skip karo"]
+    D -->|Validation pass| R["PostgreSQL mein raw JSON"]
+```
+
+**Ek example** · Listing mein Geospatial Connector ka number `KB0098348` mila. Ye MVP list mein tha, isliye `GET …/articles/KB0098348` call hui aur `result.content` mein HTML mila.
+
+**16 kyun?** Initial audit mein maine sabhi 113 articles inspect kiye. Teen branches se short fixes, multiple errors, Q&A, tables, images aur link-heavy pages chune. Isse ek run mein alag failure cases dekh saka. Selection configuration mein hai, connector badle bina scope badal sakta hoon.
+
+### Successful HTTP response ke baad bhi kya fail ho sakta hai?
+
+```text
+HTTP 200   result.number    = "KB0098348"                  → Validate karo
+HTTP 200   result.error_msg = "Knowledge article not found" → Failure record karo
+```
+
+Status code dono ka same tha. Isliye pehle body mein source error check karta hoon, phir Pydantic validation aur listing se KB number aur record ID ka match.
+
+Adhoori listing par run fail hota hai. Ek detail invalid ho toh baaki articles process ho sakte hain aur run partial report hota hai. Har article ka save aur success count ek hi transaction mein commit hote hain.
+
+[Source audit](data-source-discovery.md) · [Ingestion flow](practical-09.md)
+
+## 2. Database aur versioning
+
+### Ek article ke liye teen tables kyun?
+
+**Geospatial Connector, KB0098348** ka real example yaad rakho.
+
+| Table | Actual example | Kis sawaal ka jawab milta hai? |
+|---|---|---|
+| `documents` | Local ID 18 | Kaunsa article hai aur uski latest metadata kya hai? |
+| `raw_documents` | Document 18, raw version 1 | Us waqt ServiceNow ne kya bheja tha? |
+| `parsed_documents` | Parsed ID 14, document 18, raw 1, parser 1.0.0 | Kis source version aur parser se ye 13,421-character Markdown bana? |
+
+`categories` se article ka parent aur path milta hai. `ingestion_runs` se pata chalta hai ki ek run mein kitne articles mile, kitne select hue aur kitne successfully save hue.
+
+**Decision ka fayda** · Local JSON files learning mein useful thi. PostgreSQL mein versioned originals aane ke baad maine application ki local files par dependency hata di. Ab parser experiments ke liye ServiceNow ko dobara call karne ki zarurat nahi padti. Automated tests synthetic examples use karte hain.
+
+### Dobara run karne par kya badalta hai?
+
+**Document 18 ka dry run** · Solid arrows verified data dikhate hain. Dotted arrows do possible future changes dikhate hain.
+
+```mermaid
+flowchart TD
+    D["Document 18 · KB0098348"] --> R1["Raw v1"]
+    R1 --> P1["Parser 1.0.0 · Row 14"]
+    R1 -. Parser improve hua .-> P2["Parser 1.1.0 · Nayi row"]
+    D -. Article badla .-> R2["Raw v2"]
+    R2 -. Dobara processing .-> P3["Parser 1.0.0 · Nayi row"]
+```
+
+**Diagram padho** · Raw v1 se do arrows nikalte hain kyunki ek hi saved article ko do parser versions se process kar sakte hain. Agar article khud badle toh Document 18 ke neeche Raw v2 aata hai. Dono cases mein Row 14 safe rehti hai.
+
+| Interviewer ka follow-up | Kya hota hai? |
+|---|---|
+| Same input aur same parser dobara chalaye? | Row 14 hi rahi. Duplicate insert nahi hua. |
+| Sirf listing ka timestamp badla? | Latest metadata refresh hoti hai. Detail JSON, title, category path, workflow ya link badle toh naya raw version banta hai. |
+| Content pehle jaisa ho gaya? | `A → B → A` par raw versions `1 → 2 → 3` bante hain. Comparison latest version se hota hai. |
+
+**Teen values ki unique key** · Document ID, raw version aur parser version milkar ek processing result identify karte hain. Same key par output hash alag aaye toh system mismatch report karta hai. Purana result safe rehta hai.
+
+**Trade-off** · Abhi har ingestion run mein 16 details dobara fetch hoti hain. Hash comparison duplicate storage rokta hai. Source timestamps ki reliability verify karne ke baad hi unke basis par fetch skip karna consider karunga.
+
+[Storage decisions](practical-08.md) · [Processing aur version history](practical-10.md)
+
+## 3. Parsing
+
+### HTML ko plain text bana dene mein kya problem thi?
+
+| Input ka chhota example | Risk | Maine kya preserve kiya |
+|---|---|---|
+| 15 articles mein HTML string, KB0042644 mein `[Question, Answer]` | Sirf string expect karta toh ek article chhoot jaata | Dono HTML sections ko order mein convert kiya, `## Question` aur `## Answer` rakhe |
+| `<p><strong>Issue:</strong></p>` | Plain text mein section ki pehchaan kho jaati | `### Issue` banaya. Sentence ke beech ka bold text rehne diya |
+| `access the\u00a0datasource` | Screen par normal space jaisa dikha, exact search fail hua | `access the datasource` karne par wahi search pass hua |
+
+### Table mein ek galat column se jawab kaise badal sakta hai?
+
+**Sawaal** · AutoCAD ke liye Portal support ka indicator kis column mein hai? Supported File Formats ki table 3 mein ye problem mili.
+
+```text
+Webpage         iTwin Synchronizer
+                ├── Client
+                └── Portal
+
+Pehla output    Design Applications | File Extensions
+                Client              | Portal          ← data row ban gayi
+
+Fix ke baad     iTwin Synchronizer - Client | iTwin Synchronizer - Portal
+AutoCAD         •                           | •
+```
+
+Maine merged cells expand karke parent aur child headings jodi. Ab har indicator ke upar uska poora column name hai.
+
+**Kya hataya?** Pehle table ke known column names ki list rakhi thi. Har nayi table ke liye code badalna padta, isliye woh list hata di. Simple tables mein header missing ho toh pehli row assume karte hain. Is assumption se genuinely headerless table galat interpret ho sakti hai. Ambiguous merged tables mein HTML aur warning preserve karte hain.
+
+### Link aur image mein kaunsi ID kiski hai?
+
+- **Link** · `KB0098352 → KB0098347`. Pehla article padh raha hoon, doosra uske andar diya reference hai. Pehle ka citation alag rakha.
+- **Image** · Geospatial Connector ki pehli image `34dd…iix` thi, pehli attachment ki ID `0ddd…` thi. Position se jodta toh galat filename milta. ID se match kiya toh `34dd… → pastedimage1618237788302v2.png` mila.
+
+27 image references mein 24 match hue. Baaki 3 ke liye original reference aur warning rakhi. Screenshot ke andar ka text abhi extract nahi kiya hai.
+
+[Actual HTML aur Markdown examples](document-processing/servicenow-content-examples.md)
+
+## 4. Chunking
+
+### Ek nazar mein — kaunsa splitter kab?
+
+**Kya test kiya?** 67 sections mein se recursive splitting ne 38 mein code aur solution ka start saath rakha. Pehle H2 par split kiya toh 42 mein saath rahe, lekin 14 pehle sahi cases toot gaye. Isliye ab har section ko dekhkar decide karenge ki kya saath rehna chahiye.
+
+**Proposed flow** · Ek article mein warning, table aur normal text teeno ho sakte hain.
+
+```mermaid
+flowchart TD
+    A["Parsed Markdown"] --> B{"Poora article budget mein hai?"}
+    B -->|Haan| C["Article saath rakho"]
+    B -->|Nahi| D{"Is section mein kya hai?"}
+    D -->|Warning| E["Code, cause aur fix ka group"]
+    D -->|Guide| F["Markdown splitter se heading aur text"]
+    D -->|Table| G["Column names aur poori rows"]
+    D -->|Q&A| H["Question aur uska answer"]
+    E --> I{"Group budget mein hai?"}
+    F --> I
+    G --> I
+    H --> I
+    I -->|Haan| J["Ek chunk rakho"]
+    I -->|Nahi| K["Lamba text recursively todo<br/>Table ko rows par todo"]
+```
+
+**Yaad rakhne ka tareeka** · Markdown splitter chapter pehchaanta hai. Warning ke liye hum code dekhkar group banayenge. Recursive splitter tab kaam aayega jab us group ka text ab bhi bada ho.
+
+### Chunk size decide karne se pehle kya measure kiya?
+
+Latest 16 parsed documents mein **195,693 Markdown characters** aur lagbhag **29,024 whitespace-based words** mile.
+
+```text
+Missing Data          ████████████████████  64,669 characters
+Inconsistent Data     █████████████████     54,017
+Workset Override      ▏                        422
+```
+
+Sirf pehle do articles mein 60.65% characters the. Isliye average size ke saath maine sabse chhote aur sabse bade documents ki structure bhi dekhi.
+
+### Kya headings par split karna kaafi hoga?
+
+Markdown mein heading markers count kiye, fenced code blocks ke andar ki lines chhodkar. Missing Data mein 87 aur Inconsistent Data mein 86 headings mili. Missing Data ka actual sequence dekho.
+
+```markdown
+## Missing References
+### Warning: DgnV8_0122
+### Cause
+### Solution
+### Warning: DgnV8_0132
+```
+
+Warning, cause aur solution ek hi level par hain. Agar search mein sirf `Solution` wala hissa mila, toh wo kis warning ka fix hai?
+
+```text
+Har ### par split   [DgnV8_0122] [Cause] [Solution] [DgnV8_0132] …
+Test karne ka idea  [DgnV8_0122 + Cause + Solution] [DgnV8_0132 + …]
+```
+
+Dono groups ke saath parent heading `Missing References` rakhne ka idea bhi test karna hai.
+
+| Doosri finding | Agla sawaal |
+|---|---|
+| 16 mein 13 documents mein Markdown headings mili. Link index, release notes aur Workset Override Not Found mein ek bhi nahi mili. | Kya index ko related links, release notes ko version rows aur short fix ko poore article ke roop mein rakhna chahiye? |
+| Q&A article 965 characters ka hai. Question aur Answer dono alag `##` headings hain. | Agar dono ko saath rakhein toh kya answer ka context behtar bachega? |
+| Report Errors mein 63 links aur 8,639 characters hain, phir bhi sirf 371 whitespace-based words mile. | URLs aur Markdown actual token count ko kitna affect karte hain? |
+
+### Ek article mein cut kahan lagaoonga?
+
+KB0098314 ke `Missing References` section mein teen alag problems thi. Maine har warning se agli warning ya section tak ka Markdown measure kiya. Ye proposed groups hain, abhi chunks save nahi kiye.
+
+| Warning | Kya hua → kya karna hai | Characters |
+|---|---|---:|
+| DgnV8_0122 | Sheet index nahi mila → file aur configured path check karo | 1,928 |
+| DgnV8_0132 | Reference file nahi mili → master file par Scan References chalao | 2,204 |
+| DgnV8_0133 | Display off tha → reference chahiye toh display enable karke reprocess karo | 1,454 |
+
+Teesri warning mein `**Solution:**` bold text tha. Pehli do mein `### Solution` heading thi. Isliye agla warning code ek useful boundary ho sakta hai. Ek hi heading mein `Ifc_0020, Ifc_0021` bhi mile, toh dono codes ko usi explanation ke saath rakhna chahiye.
+
+### Split ke baad kya kho sakta hai?
+
+| Audit mein kya mila | Kya check karunga |
+|---|---|
+| 80 unique potential codes mein 7 sirf body mein mile. | Kya Q&A ke text mein likha `DgnV8Bridge_0003` bhi sahi answer se judta hai? |
+| 10 tables mein 163 data rows thi. Release notes mein akeli 64 rows thi. | Kya har group mein header aur har fix ke saath version bacha? |
+| 58 linked KB articles mein 47 MVP ke bahar the. | Kya index mein mila link aur available solution clearly alag dikhte hain? |
+| 27 images mein 26 ka alt text khaali tha. Teen attachment matches par warnings thi. | Kya screenshot ke bina bhi instruction samajh aata hai? Attachment match hone se screenshot ka text nahi milta. |
+
+**Verification baaki** · Markdown mein 192 inline hyperlinks gine, stored metadata mein 203 reference records mile. Paanch articles mein farq hai. Dono counts ko equivalent maanne se pehle unke records compare karne hain.
+
+### Agar warning ke solution mein table bhi ho?
+
+**Proposed example** · Maan lo ek warning ka fix supported formats ki table mein hai. Budget ek chunk ki token limit hai. Poora fix fit ho toh table bhi usi ke saath rahegi.
+
+```mermaid
+flowchart TD
+    A["Warning aur fix budget se bade hain"] --> B["Explanation"]
+    A --> C["Formats ki table"]
+    B --> D["Lamba ho toh paragraphs par todo"]
+    C --> E["Poori rows rakho<br/>Har part mein column names do"]
+    D --> F["Har part ko warning code se jodo"]
+    E --> F
+    F --> G["Final text ke tokens dobara gino"]
+```
+
+**Iski zaroorat kyun padi?** Release Notes mein actual split ke baad chunk 3 seedha data row se shuru hua. Header repeat karne ka proposed result dekho.
+
+```text
+Pehle   7/26/2022 | 1.1.331 | Windows 11 Support …
+
+Idea    Date      | Version | Notes
+        7/26/2022 | 1.1.331 | Windows 11 Support …
+```
+
+Agar ek row akeli bhi badi ho, toh sirf Notes ko todkar har part mein Date aur Version rakhne ka test karenge. Isi tarah lambe Q&A mein answer ke har part ko original question se jodenge.
+
+### Token count kyun measure karna hai?
+
+`tiktoken` ki `cl100k_base` encoding se dono inputs measure kiye. Dono 10 characters aur ek word hain, lekin token count dekho.
+
+```text
+connection   [connection]                 1 token
+DgnV8_0122   [D][gn][V][8][_][012][2]     7 tokens
+```
+
+16 articles ka stored Markdown alag-alag encode karne par **44,668 tokens** mile. Sabse chhota article 96 aur sabse bada 14,356 tokens ka tha. 512 tokens ke example budget mein 6 articles poore fit hue.
+
+**Sirf chaar tokens se decision kaise badla?** KB0098314 ke teen warning sections 491, 512 aur 325 tokens ke the. Doosre section ko parent heading ke saath dobara measure kiya.
+
+```text
+DgnV8_0132 ka poora section                          512 tokens  ✓
+## Missing References + blank line + wahi section     516 tokens  ✗
+```
+
+Isliye budget check usi text par karunga jo model ko bhejna hai. Agar heading sirf database metadata mein rahe, toh woh input mein count nahi hogi. 512 ek experiment hai. Ye counts Llama ki limits decide nahi karte.
+
+| Kab count karna hai | Kis tokenizer se aur kyun |
+|---|---|
+| Pehla experiment | `cl100k_base` se compare kiya. Ye counts isi encoding ke liye hain. |
+| Embedding se pehle | Embedding model ke tokenizer se heading aur context samet final chunk check karenge. |
+| Answer banate waqt | Generation model ke tokenizer se chat template, instructions, question aur retrieved chunks ka total check karenge. Answer ke liye bhi jagah chhodenge. |
+
+### 512-token warning, 512 ka budget, phir bhi split kyun hui?
+
+KB0098314 mein `## Missing References` se agle section tak 1,332 tokens the. Maine isi heading se ginna shuru kiya aur bina overlap ke fixed cuts dekhe. Pehle 495 tokens heading aur pehli warning ne le liye. Isliye doosri warning ke liye pehle chunk mein sirf 17 tokens bache.
+
+```text
+Chunk 1 ka end     DgnV8_0132 … "Reference
+Chunk 2 ka start   attachment (.dgn) is missing …
+```
+
+| Budget | Is section ke pieces | DgnV8_0132 ka kya hua? |
+|---|---:|---|
+| 256 | 6 | Teen pieces mein banti. Solution ka ek URL bhi beech mein kata. |
+| 512 | 3 | Code pehle piece mein, cause aur fix doosre mein. |
+| 1,024 | 2 | Poora fix saath mila, lekin pehli warning bhi saath aayi aur agli warning ka message kat gaya. |
+
+**Seekh** · Budget batata hai kitna text aa sakta hai. Cut kahan se shuru ho raha hai, usse pata chalta hai ki sawaal aur fix saath rahenge ya nahi. Ye boundary check tha. Retrieval quality abhi test karni hai.
+
+### Kya zyada overlap se poora fix mil gaya?
+
+Maine wahi 1,332 tokens liye aur har chunk ka budget 512 rakha. Overlap 50 ka matlab hai ki agla chunk pichhle 50 tokens dobara leta hai. Isliye har baar 462 naye tokens ke liye jagah bachti hai.
+
+```text
+DgnV8_0132 ka poora section      496 ─────────── 1007
+Chunk 2, overlap   0                 513 ─────────── 1024
+Chunk 2, overlap  50          463 ─────────── 974
+Chunk 2, overlap 100      413 ─────────── 924
+```
+
+| Overlap | Chunk 2 mein kya mila? | Teen chunks mein total tokens |
+|---|---|---:|
+| 0 | “Run Scan References” mila, warning code pehle chunk mein tha | 1,332 |
+| 50 | Code aur action saath mile, aakhri 33 tokens chhoot gaye, jinmein image reference tha | 1,432 |
+| 100 | Code aur action saath mile, aakhri 83 tokens chhoot gaye, jinmein relative path ki instruction thi | 1,532 |
+
+**17 kyun test kiya?** Pehle chunk mein doosri warning ke 17 tokens aa gaye the. Unhi ko repeat kiya toh chunk 2 exactly 496–1007 bana. Ye is example ki boundary thi. Har warning ke liye 17 chunne ka evidence nahi mila. Agla comparison hoga ki warning se chunk shuru karne par kitne fixes poore milte hain.
+
+### Recursive splitter ne kya sudhaara aur kya chhoot gaya?
+
+Fixed cut ne “Reference attachment” ko beech mein tod diya tha. Isliye maine LangChain ka `RecursiveCharacterTextSplitter` test kiya. Ye chhote parts ko budget tak jodta hai. Agar koi part akela hi budget se bada hai, toh uske andar agla separator try karta hai.
+
+```text
+Blank line → line break → space → individual characters
+```
+
+KB0098314 ke `Missing References` section par dono methods ko wahi 1,332 tokens, 512 ka budget aur zero overlap diya. `langchain-text-splitters` 1.2.0 mein `from_tiktoken_encoder` se `cl100k_base` select kiya.
+
+| Method | Har chunk ke tokens | DgnV8_0132 aur “Run Scan References” | Kitni warnings poori ek chunk mein mili? |
+|---|---|---|---|
+| Fixed | 512 / 512 / 308 | Code pehle mein, fix doosre mein | 1/3 |
+| Recursive | 495 / 507 / 330 | Dono doosre mein | 2/3 |
+
+```text
+Chunk 2 ka end     DgnV8_0132 → Run Scan References → image
+Chunk 3 ka start   *Image 1* → DgnV8_0133
+```
+
+**495 ke baad 17 tokens khaali the, phir 11-token heading kyun nahi aayi?** LangChain ne merge ke waqt alag pieces ke counts jode. Total 505 tha, toh sirf 7 ki jagah thi. Agli heading jodne par 516 hota. Usne heading agle chunk mein rakhi. Final joined text dobara encode karne par 495 tokens mile.
+
+**Line ya word kab todega?** Merge ke waqt bachi jagah bharne ke liye recursion nahi hota. Version 1.2.0 mein koi piece akela 512 ya zyada tokens ka ho toh agla available separator try hota hai. Yahan sabse bada paragraph 300 tokens ka tha, toh blank lines hi kaafi thi.
+
+Doosri warning ki image aur caption alag ho gaye. Chunks ko blank lines ke saath joda toh outer whitespace hata kar original Markdown poora mila. Isliye text preserve hona aur related content saath rehna alag checks hain. Ye ek section ka result hai, retrieval accuracy abhi measure karni hai.
+
+### Kya ek section ka result saare 16 articles mein repeat hua?
+
+Har article ka poora Markdown alag se split kiya. Wahi 512-token budget, zero overlap aur `cl100k_base` rakhe. **109 chunks** bane, smallest 15, median 476 aur largest 507 tokens. Chunk numbers har article mein 1 se shuru hote hain.
+
+```text
+KB0098314   Chunk 5   DgnV8_0132 → Run Scan References       ✓
+            Chunk 11  DgnV8_0018
+            Chunk 12  Add the missing font …                ← fix alag
+```
+
+68 code wali H3 headings mein 67 ke neeche explicit Solution label mila. 38 mein heading aur solution ki pehli line ka start ek chunk mein tha. 29 mein ye alag hue, jinmein 31 distinct codes the. Ek heading mein multiple codes ho sakte hain. `Dgn_0199` ke liye label nahi mila, isliye use score se bahar rakha. Ye check poora fix milne ki guarantee nahi deta.
+
+| Doosra check | Actual result |
+|---|---|
+| Q&A | KB0042644 ka Question aur Answer ek hi 170-token chunk mein rahe. |
+| Tables | 10 mein 8 intact rahi. Supported File Formats ki 27-row table do chunks mein bati. Release Notes ki 64-row table chunks 2–6 mein bati, lekin Date / Version / Notes header sirf chunk 2 mein tha. |
+
+**Reusable function kaise verify kiya?** [`split_recursive()`](../rag/processing/chunking.py#L4) ko sirf Markdown diya. Har article ke liye direct LangChain call se poori list compare ki. Saare 16 articles mein 109 chunks ka text aur order match hua. `Missing References` akela diya toh `DgnV8_0132` chunk 2 mein tha, poora article diya toh chunk 5 mein. Dono baar uske 507 tokens mein “Run Scan References” bhi tha.
+
+### Ek hi article se kabhi 1 aur kabhi 3 parts kyun bane?
+
+KB0098389 ka original Markdown 135 tokens ka tha. Maine `MarkdownHeaderTextSplitter` mein `strip_headers=True` rakha aur sirf heading levels badle. Neeche `cl100k_base` se sirf `page_content` gina hai.
+
+```text
+Sirf H2     [Issue + Cause + Solution]  125 tokens
+H2 aur H3   [Issue 18] [Cause 24] [Solution 72]
+```
+
+Dono runs mein error ka naam H2 metadata mein gaya. Pehle run mein `### Cause` text mein tha. Doosre mein `H3 = Cause` metadata mein aa gaya aur text seedha “You are not authorized…” se shuru hua.
+
+**Kya seekha?** Sirf body embed karne par error ka naam input se chhoot jayega. Is chhote article ke liye original title, issue, cause aur fix saath rakhna ek achha candidate hai. Multi-error articles ke liye isi rule ko alag se test karna hai.
+
+### Ek hi “Solution” heading do alag errors ki kaise ho sakti hai?
+
+KB0098314 ke poore 14,356-token Markdown par wahi test repeat kiya. Sirf H2 se 19 parts mile, jinmein 9 ka content 512 tokens se bada tha. H2 + H3 se 73 parts mile, jinmein 3 ab bhi budget se bade the. Ye counts splitting ke baad measure kiye.
+
+```text
+Sirf H2    Missing References → ek part, 1,309 tokens
+H2 + H3    Missing References
+           ├── #3 DgnV8_0122 → #4 Cause → #5 Solution (sheet index)
+           ├── #6 DgnV8_0132 → #7 Cause → #8 Solution (Scan References)
+           └── #9 DgnV8_0133 (bold Cause aur Solution isi part mein)
+```
+
+Arrows original order dikhate hain. Splitter ne #5 aur #8 dono ko bilkul wahi metadata diya — `H2 = Missing References`, `H3 = Solution`. Dono mein warning code missing tha kyunki Warning aur Solution dono H3 the. Agar sirf #8 retrieve hua, toh uske metadata se nahi pata chalega ki fix kis warning ka hai.
+
+### H2 ke baad recursive splitting lagane se kya badla?
+
+16 articles → 66 H2-based parts → 130 chunks. H2 ko metadata mein rakha. Sirf 512 tokens se bade parts ka text dobara split kiya. Dono runs mein `cl100k_base`, zero overlap aur wahi 67 sections use kiye. Count mein metadata shamil nahi hai.
+
+| Check | Recursive | H2 + recursive |
+|---|---:|---:|
+| Chunks | 109 | 130 |
+| Smallest / largest | 15 / 507 | 17 / 500 |
+| Code heading aur solution ka start saath | 38/67 | 42/67 |
+| Alag | 29/67 | 25/67 |
+
+**Sirf total dekhta toh 14 regressions chhoot jaate.** 18 sections mein pairing sudhri, 14 mein bigdi. 24 dono baar saath rahe aur 11 dono baar alag. KB0098314 mein do examples mile.
+
+```text
+                     Recursive        H2 + recursive
+DgnV8_0018 + fix     #11 / #12    →   #12 / #12  saath aaye
+DgnV8_0132 + fix     #5  / #5     →   #4  / #5   alag hue
+```
+
+H2 splitter ne section ke start aur line breaks badle. Isliye wahi 512-token budget hone par bhi cuts badle. KB0042644 ka Question aur Answer bhi alag ho gaye. Is check se poora solution ya retrieval quality verify nahi hoti.
+
+### Cut lagane se pehle kaise pehchaanun ki ek problem kahan khatam hui?
+
+KB0098314 ke saved Markdown mein recursive split ne `### Issue` ko chunk 11 mein aur uski explanation ko chunk 12 mein rakha. Maine usi warning ko line numbers se trace kiya.
+
+```text
+357  ### Warning: DgnV8_0018   ← group shuru
+363  ### Issue                 ┐
+367  ### Cause                 ├ isi warning ke parts
+383  ### Solution              │
+385  Add the missing font …    ┘
+397  ### Warning: DgnV8_0114   ← agla group shuru
+```
+
+Lines 357–396 saath ginne par sirf **376 tokens** mile. Proposed rule hai ki nayi code wali troubleshooting heading, parent section badalne ya article khatam hone par group band karo. Body mein code ka zikr ya bold Cause/Solution aaye toh group chalta rahe.
+
+Line 300 par `Revit_0002, Nwd_0001` ek hi heading mein the. Line 318 par `## Missing Fonts` shuru hua. Beech ka poora 277-token group dono codes ka hai. Ye manual boundary check hai. Budget se bade groups ka handling aur dataset-level comparison abhi baaki hai.
+
+### Code dikhte hi naya group kyun nahi banaya?
+
+16 articles par ek rule memory mein test kiya. Pehle H3 ka label dekha (Warning, Error, Fatal Error ya Info), phir us line se codes nikale. 68 headings mein 73 distinct codes mile. Body mein sirf kisi code ka reference aane par cut lagta toh chal raha solution beech mein toot sakta tha.
+
+```text
+### Warning: Revit_0002, Nwd_0001  → ek heading, do codes
+### Cause                          → current group jaari
+See DgnV8_0018                     → current group jaari
+```
+
+### Ek group kab band hota hai?
+
+Pehle H1 ya H2 se section ki limit tay ki. Phir ek section ke andar nayi warning heading aate hi pichhla group band kiya. Issue, Cause aur Solution usi group mein rahe. Section khatam hua toh aakhri group bhi rakh liya.
+
+```text
+Pehle    Chunk 11 [DgnV8_0018 … Issue] | Chunk 12 [Explanation … Add the missing font]
+Dry run  Ek group [DgnV8_0018 … Issue … Explanation … Add the missing font]  376 tokens
+```
+
+16 articles ke in-memory dry run mein 68 code wale groups aur 73 distinct codes mile. Har section ke parts ko wapas jodne par uska original text mila. Ye grouping ka check hai. Bade groups ko token budget mein baantna abhi baaki hai.
+
+### Poora article seedha `group_section()` ko kyun nahi diya?
+
+Ye function agli warning pe rukta hai. Isliye naya chapter aur uska intro pichhli warning mein jud sakte the. Dry run mein LangChain ko H1/H2 ki boundary di aur har section ki body alag se group ki. H3 headings body mein rehne se warning code mil gaya.
+
+```text
+KB0098314 → Missing References → DgnV8_0122 | DgnV8_0132 | DgnV8_0133
+            Missing Materials  → apne alag groups
+```
+
+16 articles par 119 temporary groups mile. 68 code wali headings ke groups the, baaki 51 mein intro aur general text bhi tha. H1/H2 metadata mein gaye. LangChain line breaks badal sakta hai, isliye original Markdown ka source ab bhi PostgreSQL hai. Token budget aur Q&A handling baaki hain.
+
+### Pehla experiment — sirf grouping
+
+```mermaid
+flowchart TD
+    A["group_article ko poora Markdown"] --> B["H1/H2 metadata mein, baaki text section mein"]
+    B --> C["group_section har line padhta hai"]
+    C --> D["extract_heading_codes se nayi warning pehchaano"]
+    D --> E["Related lines jodo aur section ka metadata copy karo"]
+    E --> F["Document objects ki list return karo"]
+```
+
+KB0098314 → 19 sections → 43 groups. `groups[3]` mein `DgnV8_0132` aur “Run Scan References” saath mile. Code text mein hai, metadata mein sirf H2 hai. KB0042644 mein Question aur Answer alag H2 the, isliye do groups bane.
+
+**Token count dobara kyun kiya?** Original warning 512 tokens ki thi. LangChain ne blank lines ki formatting badli toh wahi group 517 tokens ka ho gaya. Alag se `split_recursive()` chalane par 484 tokens ka text aur 31 tokens ki image + caption mile. Abhi `group_article()` khud ye call nahi karta.
+
+16 articles ke 119 groups mein 96 budget mein the aur 23 bade the (15 code wale, 8 baaki). Counts `cl100k_base` se sirf `page_content` par hain. In 23 ko ek hi tarah split karna abhi decide nahi kiya hai.
+
+### Bade group ko todne par kya chhoot sakta hai?
+
+KB0098331 ke `groups[22]` mein `DgnV8_0215` tha. 512 tokens aur zero overlap ke dry run mein ye mila.
+
+```text
+1,222 tokens → [481 · code mila] [468 · code nahi] [271 · code nahi]
+```
+
+15 bade troubleshooting groups ko seedha recursive splitter dene par 31 pieces mile. 12 mein original heading ka koi code text mein nahi mila. Isliye agla test hai ki split se pehle codes nikaal kar har piece ke metadata mein rakhein. Agar code ko text mein bhi jodenge toh final tokens dobara ginenge.
+
+**Dry run ka result** · Pehli line se codes ek baar nikaale. Har piece ko parent headings aur codes ki copy di. 68 troubleshooting groups se 84 pieces bane. Sabhi 84 mein original heading ke codes metadata mein mile. Sabse bada text 503 tokens ka tha. Baaki 51 groups is check mein shamil nahi the.
+
+```text
+KB0098331 → Level → DgnV8_0215 (1,222 tokens)
+                    ├── 481 tokens · metadata mein DgnV8_0215
+                    ├── 468 tokens · metadata mein DgnV8_0215
+                    └── 271 tokens · metadata mein DgnV8_0215
+```
+
+Isse har part ka source error pata hai. Agar sirf text embed karenge toh metadata model ko apne aap nahi milega.
+
+### Markdown se chunks tak
+
+Caller [chunk_article(markdown)](../rag/processing/chunking.py#L176) ko ek string deta hai. Har returned Document mein `page_content` text hai aur `metadata` uska context hai. Neeche 512 ka budget sirf text ke liye hai.
+
+```mermaid
+flowchart TD
+    A["Markdown string"] --> B{"512 tokens tak?"}
+    B -->|Haan| C["Poora article ek Document"]
+    B -->|Nahi| D["H1/H2 sections banao"]
+    D --> E["Code wali heading se naya group"]
+    E --> F{"Group fit hua?"}
+    F -->|Haan| G["Text saath rakho"]
+    F -->|Nahi| H["Extra spaces hata kar dobara gino"]
+    H -->|Fit| G
+    H -->|Ab bhi bada| I["Prose recursively todo, table ko rows par"]
+    G --> J["Har part ko group ka metadata do"]
+    I --> J
+    J --> K["Final token check"]
+```
+
+**Ek example follow karo** · KB0098331 ke 11,538 tokens se 30 groups bane. Unmein `groups[22]` ki pehli line `### Warning: DgnV8_0215` thi. 1,222 tokens ke is group se `chunks[27:30]` mile. Har part ke saath H1, H2 aur warning code raha. Indices zero se shuru hain, permanent IDs nahi hain.
+
+```text
+groups[22] → DgnV8_0215 · 1,222 tokens
+             ├── chunks[27] · 481 tokens
+             ├── chunks[28] · 468 tokens
+             └── chunks[29] · 271 tokens
+```
+
+**Doosre examples** · 170-token KB0042644 poora raha. Bade Q&A mein Answer ke metadata mein Question rakha. Release Notes mein ek intro aur paanch table parts mile. Sabhi paanch mein Date, Version aur Notes ke headers the. Header aur ek row bhi budget se badi ho toh code clear error deta hai.
+
+**Purane counts kyun badle?** Ek group mein sirf khaali `###` tha. Use chhodne par grouping-only count 119 se 118 hua. Chhote articles seedhe return hote hain. Bade groups mein Markdown ke extra spaces kam karne se teen splits bach gaye. DgnV8_0132 ke 517 tokens ab 512 mein fit hue, image aur caption ke saath.
+
+**Read-only verification** · 16 articles → 162 chunks, 13–512 tokens. 81 chunks ke metadata mein kul 73 alag heading codes mile. 10 tables ki 163 rows ko unke headers ke saath verify kiya. Ye measurements `cl100k_base` ke hain. Retrieval accuracy abhi measure karni hai.
+
+### Chunk akela mile toh original article kaise dhoondhenge?
+
+KB0098331 ka `chunks[28]` seedha “The job may take longer…” se shuru hota hai. Metadata se warning pata hai, lekin citation ke liye article ka link chahiye. `chunk_article()` ko sirf Markdown milta hai, isliye link ko heading se guess nahi karenge.
+
+```mermaid
+flowchart LR
+    A["ParsedDocument se 8 fields<br/>KB number, title, URL, language,<br/>category path, document ID aur 2 versions"] --> D["enrich_chunks()"]
+    B["Chunk ke 3 labels<br/>H1, H2, error_codes"] --> D
+    C["2 values calculate ki<br/>index aur token count"] --> D
+    D --> E["Chunk 28 ki copy<br/>wahi text aur 13 labels"]
+```
+
+[enrich_chunks()](../rag/processing/chunking.py#L232) ko parsed article aur uske chunks saath diye. Ab agar sirf beech wala tukda mile, tab bhi uska source pata hai. Article ke saare links aur images har tukde par lagane se unrelated references bhi uske lag sakte the.
+
+| Index | Warning | Article | Tokens (cl100k_base) |
+|---|---|---|---:|
+| 27 | DgnV8_0215 | KB0098331 | 481 |
+| 28 | DgnV8_0215 | KB0098331 | 468 |
+| 29 | DgnV8_0215 | KB0098331 | 271 |
+
+13 labels is example mein hain. Doosre chunks ke original labels alag ho sakte hain. Sabhi 162 chunks ka text aur pehle ke labels unchanged rahe. PostgreSQL se sirf padha.
+
+### Chunk ka text badla ya sirf title?
+
+Practical 11.8 mein upar ke 13 labels ke saath do aur jude. `chunker_version` abhi `1.0.0` hai. `content_hash` sirf chunk ke exact UTF-8 text ka SHA-256 hai. Test mein article ka title badla toh hash same raha. Text ke end mein ek `!` joda toh hash badal gaya.
+
+Do alag articles mein ek hi instruction ho sakti hai. Dono ka hash same hoga, lekin citations alag honge. Isliye storage mein chunk ki identity ke liye parsed record, chunking version, settings aur position ko account karna hoga.
+
+### Dobara save karne par duplicate kaise roke?
+
+[save_chunks()](../rag/db/chunks.py) ek parsed article ke saare chunks ek saath leta hai. Parsed record, chunker version, token budget, tokenizer aur index milkar ek row ko unique banate hain. Same article ke do workers ek saath save karein toh parent row ka lock unki writes ko baari-baari chalata hai.
+
+Maan lo pehli baar 41 rows save hui. Wahi 41 dobara aayi toh 0 inserts. Agar usi configuration par sirf 40 aayi toh error. Sirf duplicate rows skip karne se missing chunk ka pata nahi chalta. Isliye replay par poori list compare karte hain. Transaction commit ya rollback karna caller ka kaam hai.
+
+**Actual MVP run** · [process_chunks()](../rag/processing/save_chunks.py) ne latest raw version aur current parser se matching Markdown padha. Pehle saare chunks memory mein banaye, phir ek transaction mein save kiye. Kisi article ka current parsed record missing ho toh batch save hone se pehle rukta hai.
+
+| Run | Naye chunks | Unchanged | Total saved |
+|---|---:|---:|---:|
+| Pehla | 162 | 0 | 162 |
+| Wahi input dobara | 0 | 162 | 162 |
+
+Dobara run par splitting aur comparison phir hue. PostgreSQL se 162 rows padhkar har text ka SHA-256 aur parent article verify kiya. KB0098331 ke index 28 par 468 tokens aur warning `DgnV8_0215` mili.
+
+### Chhota chunk kab useful hai?
+
+[11 small chunks ke neighbouring sections](practical-11-quality.md) compare kiye. “Following table” ke do cases mein text jod kar dekha. Supported File Formats mein 439 tokens aaye, release notes mein 523. Budget 512 tha. Ek aur case mein 13-token section intro ko agle error se jodne par woh galat code se associate ho sakta tha. Isliye 50 tokens ko review signal rakha. Chaar pairs further testing ke candidates hain.
+
+## 5. Verification
+
+### Hash sahi tha, phir bhi text kaise badla?
+
+Hash splitting ke baad banta hai. Original Markdown ko saved chunks se independently compare kiya toh 64 jagah special space hat gayi thi. Example mein `Reports DgnV8_0200 as` judkar `ReportsDgnV8_0200as` ho gaya. Isliye source comparison bhi rakha.
+
+Markdown splitter se pehle non-breaking spaces ko ordinary spaces mein convert kiya. Purana output rakha aur v1.0.1 ko alag save karke wahi audit chalaya. 162 mein se 7 chunks badle. KB0098331 ke index 28 par pehle 468 tokens the, ab 470 hain. Missing word boundaries 64 se 0 hui. Repeat run par 0 inserts hue.
+
+10 tables ki 163 rows preserve hui. 5 codes ki solution heading agle chunk mein thi. DgnV8_0215 ka warning index 27 par aur solution 28 par hai. Dono par code tag sahi hai. Retrieval test mein dekhna hoga ki user ko fix bhi milta hai ya sirf warning.
+
+Interview mein “kaise verify kiya?” ka jawab teen examples se de sakta hoon.
+
+- **Repeat run** · Pehli processing mein 16 inserts aur doosri mein 16 unchanged mile. Raw records unchanged rahe.
+- **Failure handling** · Isolated PostgreSQL tests mein missing raw version reject hua. Ek article ka write fail karaya aur verify kiya ki doosra save ho saka.
+- **Quality** · Practical 10 ke end par 149 tests pass hue. Ye data pipeline ke checks hain. Answer quality aur retrieval accuracy ke liye alag evaluation baaki hai.
+
+---
+
+**Agli update ka rule** · Har naye decision ke paas ek chhota before/after, do table rows ya ek mini diagram rakho. Kya dekha → kya badla ya hataya → kyun → kaise verify kiya. Experiment ko result milne tak open decision rakho.

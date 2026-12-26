@@ -45,6 +45,30 @@ def latest_snapshots(
     return snapshots
 
 
+def latest_parsed_documents(
+    session: Session, *, source: str, kb_id: str, numbers: Sequence[str], parser_version: str
+) -> dict[str, ParsedDocumentRecord]:
+    """Only accept the requested parser's output for the latest raw version."""
+    latest = (
+        select(func.max(RawDocument.version))
+        .where(RawDocument.document_id == Document.id)
+        .correlate(Document)
+        .scalar_subquery()
+    )
+    query = (
+        select(Document.article_number, ParsedDocumentRecord)
+        .join(ParsedDocumentRecord, ParsedDocumentRecord.document_id == Document.id)
+        .where(
+            Document.source_instance == source,
+            Document.kb_id == kb_id,
+            Document.article_number.in_(numbers),
+            ParsedDocumentRecord.raw_version == latest,
+            ParsedDocumentRecord.parser_version == parser_version,
+        )
+    )
+    return dict(session.execute(query).all())
+
+
 def save_parsed_document(session: Session, document: ParsedDocument) -> bool:
     """True for a new row, False for an identical replay. Caller owns commit."""
     key = dict(
