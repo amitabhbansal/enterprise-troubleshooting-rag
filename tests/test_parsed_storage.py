@@ -155,3 +155,31 @@ def test_independent_rollback(db, monkeypatch):
         saved = session.scalars(select(ParsedDocumentRecord)).one()
         assert saved.document_metadata["article_number"] == PAIR[1]
         assert "## Question" in saved.markdown_content
+
+
+def test_embedding_selection_excludes_old_budget_and_stale_parent(db):
+    from rag.processing.evaluate_chunks import audit_selection
+    from rag.processing.save_chunks import CHUNK_SIZE, ENCODING
+
+    selection = ArticleAllowlist(article_numbers=[PAIR[0]])
+    with Session(db) as session, session.begin():
+        article = latest(session)
+        save_parsed_document(session, article)
+        parent_id = session.scalars(select(ParsedDocumentRecord.id)).one()
+        for budget in (400, CHUNK_SIZE):
+            parts = chunk_article(article.markdown_content, chunk_size=budget, encoding_name=ENCODING)
+            save_chunks(session, parent_id, enrich_chunks(article, parts),
+                        chunk_size=budget, encoding_name=ENCODING)
+        report, rows = audit_selection(session, selection)
+        assert not report.errors and rows
+        assert {row.chunk_size for row in rows} == {CHUNK_SIZE}
+
+        tree, kb, records = sample_records()
+        summary, fetched, when = records[0]
+        summary.title = "New unparsed snapshot"
+        paths = save_categories(session, AUDIT_INSTANCE, kb, tree)
+        save_article(session, source=AUDIT_INSTANCE, kb_id=kb, summary=summary,
+                     fetched=fetched, fetched_at=when, paths=paths)
+        report, rows = audit_selection(session, selection)
+        assert not rows
+        assert report.errors == [f"{PAIR[0]} missing latest parsed article"]

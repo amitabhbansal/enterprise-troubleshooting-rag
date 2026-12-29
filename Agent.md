@@ -130,6 +130,6 @@ Remaining theory will be covered alongside practical implementation.
 
 ## Current task
 
-Phase 2, Practicals 01–10 complete. See [ingestion](docs/practical-09.md) and [document processing and verification](docs/practical-10.md). Keep ingestion and processing manually triggered. Wait for the Practical 11 brief before starting chunking.
+Phase 2, Practicals 01–12 complete. See [ingestion](docs/practical-09.md), [parsing](docs/practical-10.md), [chunk quality](docs/practical-11-quality.md) and [local embeddings and Practical 13 handoff](docs/practical-12.md). Keep processing manually triggered and scoped to the 16 MVP articles. The verified run generated 162 enriched 768-dimensional vectors in memory. No vectors were persisted. Wait for the Practical 13 brief before implementing vector storage.
 
 Build evaluation incrementally. Practical 10 uses deterministic parsing tests. Later, evaluate retrieval and generation independently, then assess the pipeline with actual retrieved context and the RAG triad. At application level, cover correctness, completeness, citation accuracy, safety and operational metrics. Defer DeepEval installation until needed.

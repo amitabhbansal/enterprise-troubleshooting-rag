@@ -1,6 +1,6 @@
 # Enterprise Troubleshooting RAG Assistant — Interview Guide
 
-**26 December 2026 · Practical 11.10** · [Ingestion](#1-ingestion) · [Database](#2-database-aur-versioning) · [Parsing](#3-parsing) · [Chunking](#4-chunking) · [Verification](#5-verification)
+**30 December 2026 · Practical 12.9** · [Ingestion](#1-ingestion) · [Database](#2-database-aur-versioning) · [Parsing](#3-parsing) · [Chunking](#4-chunking) · [Verification](#5-verification) · [Embedding interview Q&A](#6-embedding-interview-qa)
 
 ## “Apna project explain karo” — 45-second answer
 
@@ -583,6 +583,129 @@ Interview mein “kaise verify kiya?” ka jawab teen examples se de sakta hoon.
 - **Failure handling** · Isolated PostgreSQL tests mein missing raw version reject hua. Ek article ka write fail karaya aur verify kiya ki doosra save ho saka.
 - **Quality** · Practical 10 ke end par 149 tests pass hue. Ye data pipeline ke checks hain. Answer quality aur retrieval accuracy ke liye alag evaluation baaki hai.
 
+## 6. Embedding interview Q&A
+
+**Abhi tak ka evidence** · 16 articles ke 162 active chunks par dono input strategies verify ki. EmbeddingGemma + Ollama initial baseline hai. Token audit complete hai. Local inference aur 5 candidates ka comparison kiya. Full batch verify hua. Corpus-wide retrieval evaluation baaki hai.
+
+### 1. How does a chunk become a vector?
+
+> The tokenizer maps text to token IDs. A transformer builds contextual representations for those tokens. A document encoder combines them into a fixed-size vector using the model’s trained pooling strategy, sometimes followed by projection or normalization.
+
+Yaad rakho · Chunk 28 ke 470 tokens cl100k_base se gine the. Isse embedding dimension ya naye tokenizer ka count pata nahi chalta.
+
+### 2. Can I compare vectors from two models if both have 768 dimensions?
+
+> Equal dimensions let me calculate a dot product. For that score to mean anything, the encoders must produce compatible representations. Independently trained models can learn different coordinate systems.
+
+### 3. What is L2 normalization and why is it useful in RAG?
+
+> I divide a nonzero vector by its Euclidean length. This preserves direction and gives it unit length. If both vectors are normalized, their dot product equals cosine similarity.
+
+Example · [3, 4] aur [6, 8] dono normalize hokar [0.6, 0.8] bante hain. Zero vector ke liye cosine undefined hai.
+
+### 4. How do dot product, cosine similarity and Euclidean distance differ?
+
+> Dot product depends on alignment and magnitude. Cosine measures directional alignment. Euclidean distance measures straight-line separation. On unit vectors, ranking by descending dot product or cosine gives the same order as ascending Euclidean distance. I follow the model’s recommended metric.
+
+### 5. Why plan hybrid retrieval for troubleshooting?
+
+> Users describe symptoms in different words, but a single digit can change the error they mean. I preserved error codes as structured metadata so I can test exact matching alongside semantic retrieval. Of 81 tagged chunks, nine contained none of their assigned codes in the body.
+
+### 6. Does storing metadata automatically make it part of an embedding?
+
+> The encoder sees the input I send it. In KB0098331, chunk 28 contains the solution and carries DgnV8_0215 in metadata only. I compared the saved text with a version that includes the title, section and code, keeping the model fixed.
+
+### 7. Why might queries and documents use different encoding instructions?
+
+> A question expresses an information need. A passage supplies evidence that could answer it. Some retrieval models learn that relationship using different prompts or encoders for each role. I follow the model’s conventions and check whether the library already applies those prompts.
+
+| Role | Project example | Kab encode hoga? |
+|---|---|---|
+| Document | KB0098331, index 28, Level, solution text | Chunk prepare karte waqt |
+| Query | How do I fix DgnV8_0215? | User ke sawaal par |
+
+**Common follow-up** · Agar library role prefix khud jodti hai, toh manually dobara mat lagao. `query:` aur `passage:` examples hain. Ollama experiment mein query ke liye `task: search result | query: …` aur document ke liye `title: … | text: …` use kiya.
+
+### 8. Why use separate embedding and generation models in RAG?
+
+> An embedding model maps queries and passages to vectors for comparison. The retriever uses those vectors to select evidence. A generation model reads the question and the retrieved text to produce an answer. I can evaluate evidence selection separately from how faithfully the answer uses that evidence.
+
+**Example** · KB0098331 mein DgnV8_0215 ki warning index 27 par hai aur solution 28 par. Agar sirf 27 mila, toh pehle retrieval check karunga. Agar 28 prompt mein tha aur answer usse contradict karta hai, toh generation aur prompt check karunga. Ye proposed workflow hai.
+
+**Follow-up** · Sirf generation model badalne par document vectors reuse kar sakte hain agar embedding input aur encoder configuration same hain. Incompatible embedding space par switch karne ke liye document vectors dobara banane padenge.
+
+### 9. Why start with EmbeddingGemma on Ollama?
+
+> The model was already available locally, and its published 2,048-token window gave us room to test extra context. Our original 512-token budget used another tokenizer, so I checked the formatted inputs with the model’s own vocabulary.
+
+### 10. Why hash the embedding input separately?
+
+> A content-only check can skip a necessary update when the template changes. I hash the exact formatted UTF-8 text and keep the original chunk ID. For future reuse I also need a compatible model configuration.
+
+[Input version 1.0.0](../rag/processing/embedding_input.py) · KB0098331 ke indexes 4 aur 9 ka text same tha. Section add karne par dono inputs alag hue. 162 chunks se 161 unique text-only inputs aur 162 unique enriched inputs mile. 9 chunks ko missing code mila. Ye string comparison hai. Similarity experiment Q13 mein hai.
+
+**Future reuse** · Source mapping mein chunk ID aur content hash rakho. Input strategy, template version aur final input hash record karo. Inference ke waqt exact model artifact digest, tokenizer, runtime version, effective options, pooling, precision, dimension aur normalization verify karo. Text ya incompatible model configuration badle toh regenerate karo. Sirf excluded URL badle toh source reference refresh karna kaafi ho sakta hai.
+
+### 11. Why count tokens again after chunking?
+
+> Token counts depend on the tokenizer and the exact text. I measured the final formatted inputs before batching to catch any risk of silent truncation.
+
+KB0098331, chunk 28 · Original tokenizer se 470 tokens → model vocabulary se 497 → text-only format mein 503 → enriched format mein 522. Ollama ne bhi enriched input ke 522 tokens report kiye. Local token audit mein 162 enriched inputs ka maximum 696 tha. Sab 2,048 ki limit mein the.
+
+### 12. How did you check the embedding output?
+
+> I disabled truncation, checked the vector dimension and norm, and repeated the same input locally. This checks output consistency. Relevance needs a separate experiment.
+
+Ek real input par 768 numbers mile, vector norm lagbhag 1 tha. Do runs mein maximum absolute difference 0 tha. Doosre hardware par identical output ki guarantee nahi hai.
+
+### 13. How did you decide which metadata to embed?
+
+> I kept the model and five candidate chunks fixed. The solution omitted the error code, so I checked whether restoring it helped users find the fix. I also tried a symptom-only query to see where the benefit stopped.
+
+**KB0098331** · Warning 27 mein `DgnV8_0215` tha. Solution 28 mein steps the, code sirf metadata mein tha. Neeche solution 28 ki cosine similarity aur paanch candidates mein uski rank hai.
+
+| Sawaal ka focus | Text only | Context enriched |
+|---|---|---|
+| How do I resolve DgnV8_0215? | 0.379 · #3 | 0.530 · #1 |
+| Warning DgnV8_0215 ka cause aur fix | 0.405 · #3 | 0.526 · #1 |
+| Some levels cannot be found, bina code ke | 0.616 · #2 | 0.633 · #2 |
+
+Pehle sawaal par sirf title aur section add karne se score 0.362 hua. Missing code bhi jodne par 0.530 mila. Isliye pehle batch ke liye `context_enriched` chuna. Ye chhota experiment tha. Poore corpus par improvement abhi verify karna hai.
+
+### 14. Is metadata enrichment the same as filtering?
+
+> Enrichment gives the encoder context that can influence ranking. A filter limits which records are eligible for retrieval.
+
+**Example** · Solution ke input mein `Error code: DgnV8_0215` jodne se model ko code dikhta hai. Future mein isi code ka filter lagaya toh sirf us tag wale chunks eligible honge. Abhi koi retrieval filter apply nahi kiya.
+
+### 15. How did you verify that each batch vector belonged to the right chunk?
+
+> I kept chunk IDs in input order and checked the response count, dimensions, finite values and norms. A count check alone cannot catch reordered vectors. For a small batch, I embedded each input separately and compared it with all three batch outputs.
+
+KB0098331 · IDs 242, 243, 244 ek request mein bheje. 1.668 seconds mein 3 × 768 values mili. Har individual vector ki highest cosine similarity apni position par 1.0000000 thi (rounded). Example ke liye ID 243 ke scores 0.8773 → **1.0000** → 0.9277 the. Isliye doosra vector uska tha. Ye mapping check tha, search quality ka score nahi. Individual calls sirf is sample ko verify karne ke liye kiye.
+
+### 16. How did you verify the full embedding run?
+
+> I used the same read-only snapshot for the quality audit and input selection. I closed the database connection before local inference, disabled truncation and checked each batch before associating vectors with chunk IDs. A failed batch aborts the run. I also compared the final ID set with the selected IDs.
+
+[Batch runner](../rag/processing/embed_chunks.py) · 16 articles → 162 enriched inputs → 20 batches of 8 + 1 batch of 2 → 162 valid vectors, 0 rejected, 0 failed. Har vector mein 768 numbers the. Float32 mein sirf values ka estimate 486 KiB hai. Python process ka peak RAM measure nahi kiya.
+
+**30 Dec 2026** · Local EmbeddingGemma par embedding requests aur validation mein 39.080 s lage (4.15 chunks/s). Pehla batch 0.993 s tha, jisme Ollama ne 0.003 s load report kiya. Baaki batches 38.087 s (4.04 chunks/s). DB read aur model digest checks timing se bahar hain. Batch size 8 starting choice thi. Optimal size ka benchmark baaki hai.
+
+**Limit** · Ollama ke positional order par mapping depend karti hai. Q15 mein teen examples individually verify kiye. Full run mein vectors memory mein rakhe aur process exit par release ho gaye.
+
+### 17. What happens if a batch fails halfway through?
+
+> I validate each batch before mapping outputs. If any batch fails, the caller receives an error with progress counts. The current in-memory workflow discards partial results and requires a fresh run.
+
+**Test example** · 5 inputs, batch size 2. Pehle 2 valid the. Doosre batch mein 2 ki jagah 1 vector mila. Run ruk gaya. Report mein 2 validated, 2 failed, 1 pending mila. Aakhri input ko galat vector assign nahi hua.
+
+### 18. How did you test reproducibility?
+
+> I tested exact formatting and hashes with synthetic inputs. Separately, I repeated a local embedding and checked cosine similarity. I also verified that oversized input failed explicitly.
+
+[Local smoke test](../tests/smoke_embeddings.py) · Same input ka cosine 1.000000000 tha. Oversized input par HTTP 400 aaya. [Practical 12 report](practical-12.md) mein model identity, tolerance aur run timings hain.
+
 ---
 
-**Agli update ka rule** · Har naye decision ke paas ek chhota before/after, do table rows ya ek mini diagram rakho. Kya dekha → kya badla ya hataya → kyun → kaise verify kiya. Experiment ko result milne tak open decision rakho.
+**Agli update ka rule** · Har naye decision ke paas ek chhota before/after, do table rows ya ek mini diagram rakho. Naye interview questions ka short English answer aur project example relevant section mein rakho. Measured results aur proposed experiments alag dikhao.

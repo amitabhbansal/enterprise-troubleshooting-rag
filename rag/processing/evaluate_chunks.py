@@ -247,33 +247,49 @@ def audit_article(report: Report, number: str, parent: ParsedDocumentRecord,
         start = end
 
 
-def evaluate(engine: Engine, selection: ArticleAllowlist) -> Report:
-    report = Report()
-    numbers = selection.article_numbers
+def audit_active_chunks(
+    engine: Engine, selection: ArticleAllowlist
+) -> tuple[Report, list[ChunkRecord]]:
+    """Return the exact rows audited in one read-only snapshot."""
     with Session(engine) as session:
         session.connection().exec_driver_sql("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY")
-        parents = latest_parsed_documents(session, source=AUDIT_INSTANCE, kb_id=KB_ID,
-                                          numbers=numbers, parser_version=PARSER_VERSION)
-        query = select(ChunkRecord).where(
-            ChunkRecord.parsed_document_id.in_([p.id for p in parents.values()]),
-            ChunkRecord.chunker_version == CHUNKER_VERSION,
-            ChunkRecord.chunk_size == CHUNK_SIZE,
-            ChunkRecord.encoding_name == ENCODING,
-        ).order_by(ChunkRecord.parsed_document_id, ChunkRecord.chunk_index)
-        batches = defaultdict(list)
-        for chunk in session.scalars(query):
-            batches[chunk.parsed_document_id].append(chunk)
+        return audit_selection(session, selection)
+
+
+def audit_selection(
+    session: Session, selection: ArticleAllowlist
+) -> tuple[Report, list[ChunkRecord]]:
+    """Audit the current configuration within the caller's snapshot."""
+    rows = []
+    report = Report()
+    numbers = selection.article_numbers
+    parents = latest_parsed_documents(session, source=AUDIT_INSTANCE, kb_id=KB_ID,
+                                      numbers=numbers, parser_version=PARSER_VERSION)
+    query = select(ChunkRecord).where(
+        ChunkRecord.parsed_document_id.in_([p.id for p in parents.values()]),
+        ChunkRecord.chunker_version == CHUNKER_VERSION,
+        ChunkRecord.chunk_size == CHUNK_SIZE,
+        ChunkRecord.encoding_name == ENCODING,
+    ).order_by(ChunkRecord.parsed_document_id, ChunkRecord.chunk_index)
+    batches = defaultdict(list)
+    for chunk in session.scalars(query):
+        batches[chunk.parsed_document_id].append(chunk)
     for number in numbers:
         if number not in parents:
             report.errors.append(f"{number} missing latest parsed article")
             continue
         parent = parents[number]
         audit_article(report, number, parent, batches[parent.id])
+        rows.extend(batches[parent.id])
     for locations in report.hashes.values():
         if len(locations) > 1:
             report.counts["duplicate_groups"] += 1
             report.review.append("Same text: " + ", ".join(locations))
-    return report
+    return report, rows
+
+
+def evaluate(engine: Engine, selection: ArticleAllowlist) -> Report:
+    return audit_active_chunks(engine, selection)[0]
 
 
 def render(report: Report) -> str:
