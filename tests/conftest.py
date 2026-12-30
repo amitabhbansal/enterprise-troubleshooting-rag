@@ -34,7 +34,7 @@ def isolated_database():
             try:
                 schema = "test_rag_" + uuid4().hex
                 conn.execute(CreateSchema(schema))
-                conn.exec_driver_sql(f"SET LOCAL search_path TO {schema}")
+                conn.exec_driver_sql(f"SET LOCAL search_path TO {schema}, rag_vector")
                 if conn.exec_driver_sql("select current_schema()").scalar_one() != schema:
                     raise RuntimeError("Test schema isolation failed")
                 config = Config(str(Path(__file__).resolve().parents[1] / "alembic.ini"))

@@ -6,6 +6,7 @@ from sqlalchemy import (
     BigInteger, CheckConstraint, DateTime, ForeignKey, ForeignKeyConstraint,
     Identity, Index, String, Text, UniqueConstraint, func,
 )
+from pgvector.sqlalchemy import VECTOR
 from sqlalchemy.dialects.postgresql import ARRAY, JSONB
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
 
@@ -229,4 +230,23 @@ class ChunkRecord(Base):
     content_hash: Mapped[str] = mapped_column(String(64))
     token_count: Mapped[int]
     chunk_metadata: Mapped[dict[str, Any]] = mapped_column(JSONB)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+
+class ChunkEmbedding(Base):
+    """One immutable vector per source chunk, encoder contract and exact input."""
+    __tablename__ = "chunk_embeddings"
+    __table_args__ = (
+        CheckConstraint("config_hash ~ '^[0-9a-f]{64}$'", name="ck_embedding_config_hash"),
+        CheckConstraint("input_hash ~ '^[0-9a-f]{64}$'", name="ck_embedding_input_hash"),
+        CheckConstraint("jsonb_typeof(config) = 'object'", name="ck_embedding_config"),
+        CheckConstraint("abs(rag_vector.vector_norm(embedding) - 1) <= 0.001",
+                        name="ck_embedding_unit"),
+    )
+
+    chunk_id: Mapped[int] = mapped_column(ForeignKey("chunks.id", ondelete="RESTRICT"), primary_key=True)
+    config_hash: Mapped[str] = mapped_column(String(64), primary_key=True)
+    input_hash: Mapped[str] = mapped_column(String(64), primary_key=True)
+    config: Mapped[dict[str, Any]] = mapped_column(JSONB)
+    embedding: Mapped[list[float]] = mapped_column(VECTOR(768))
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())

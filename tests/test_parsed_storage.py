@@ -183,3 +183,101 @@ def test_embedding_selection_excludes_old_budget_and_stale_parent(db):
         report, rows = audit_selection(session, selection)
         assert not rows
         assert report.errors == [f"{PAIR[0]} missing latest parsed article"]
+
+
+def test_embedding_storage_versions_and_conflicts(db):
+    from dataclasses import replace
+    from hashlib import sha256
+    from rag.db.embeddings import compatible, encoder_config, save_embeddings
+    from rag.db.models import ChunkEmbedding
+    from rag.processing.save_embeddings import current_inputs
+
+    selection = ArticleAllowlist(article_numbers=PAIR)
+    with Session(db) as session, session.begin():
+        for row in latest_snapshots(session, source=AUDIT_INSTANCE, kb_id=runner.KB_ID,
+                                    numbers=PAIR).values():
+            save_parsed_document(session, build_parsed_document(**row))
+    process_chunks(db, selection, save=True)
+    config = encoder_config()
+    with Session(db) as session, session.begin():
+        inputs = current_inputs(session, selection)
+        assert len(inputs) == 2
+        first = inputs[0]
+        vector = [1.0] + [0.0] * 767
+        values = {first.chunk_id: vector}
+        assert save_embeddings(session, [first], config, values) == 1
+        assert save_embeddings(session, [first], config, values) == 0
+        with pytest.raises(ValueError, match="Conflicting"), session.begin_nested():
+            save_embeddings(session, [first], config, {first.chunk_id: vector[::-1]})
+        missing = [i for i in inputs if i.chunk_id not in compatible(session, inputs, config)]
+        assert missing == inputs[1:]
+        assert save_embeddings(session, missing, config, {missing[0].chunk_id: vector}) == 1
+        changed = dict(config, digest="new")
+        assert not compatible(session, inputs, changed)
+        assert save_embeddings(session, [first], changed, values) == 1
+        updated = replace(first, text="new", embedding_input_hash=sha256(b"new").hexdigest())
+        assert not compatible(session, [updated], config)
+        assert save_embeddings(session, [updated], config, values) == 1
+        assert len(compatible(session, inputs, config)) == 2
+        assert len(session.scalars(select(ChunkEmbedding)).all()) == 4
+        with pytest.raises(RuntimeError), session.begin_nested():
+            save_embeddings(session, [updated], changed, values)
+            raise RuntimeError("Rollback")
+        assert not compatible(session, [updated], changed)
+
+
+def test_exact_search_uses_only_current_vectors(db, monkeypatch):
+    """A stale perfect match must lose to a weaker, current embedding."""
+    from dataclasses import replace
+    from hashlib import sha256
+    from unittest.mock import Mock
+
+    from rag.db.embeddings import encoder_config, save_embeddings
+    from rag.processing.save_embeddings import current_inputs
+    from rag.retrieval import vector_search as search
+
+    selection = ArticleAllowlist(article_numbers=PAIR)
+    assert runner.process_articles(db, selection) == 0
+    process_chunks(db, selection, save=True)
+    monkeypatch.setattr(search, "ALLOWLIST", Mock(read_bytes=lambda: selection.model_dump_json().encode()))
+    monkeypatch.setattr(search, "vector_session", lambda: Session(db))
+
+    def source_rows():
+        return [
+            db.execute(select(model.__table__).order_by(*model.__table__.primary_key)).all()
+            for model in (RawDocument, ParsedDocumentRecord, ChunkRecord)
+        ]
+
+    before = source_rows()
+    config = encoder_config()
+    query = [1.0, 0.0] + [0.0] * 766
+    with Session(db) as session, session.begin():
+        first, second = current_inputs(session, selection)
+        old = replace(first, text="old", embedding_input_hash=sha256(b"old").hexdigest())
+        save_embeddings(session, [old], config, {first.chunk_id: query})
+        save_embeddings(session, [first], dict(config, digest="old"), {first.chunk_id: query})
+        save_embeddings(session, [second], config, {second.chunk_id: [0.6, 0.8] + [0.0] * 766})
+
+    with pytest.raises(ValueError, match="Incomplete"):
+        search.similarity_search(query, top_k=1)
+
+    with Session(db) as session, session.begin():
+        save_embeddings(session, [first], config, {first.chunk_id: [0.0, 1.0] + [0.0] * 766})
+
+    hits = search.similarity_search(query)
+    assert [hit.chunk_id for hit in hits] == [second.chunk_id, first.chunk_id]
+    assert [hit.distance for hit in hits] == pytest.approx([0.4, 1.0], abs=1e-6)
+    assert search.similarity_search(query, top_k=1) == hits[:1]
+    tied = search.similarity_search([0.0, 0.0, 1.0] + [0.0] * 765)
+    assert [hit.chunk_id for hit in tied] == sorted([first.chunk_id, second.chunk_id])
+    assert source_rows() == before
+
+    tree, kb, records = sample_records()
+    summary, fetched, when = records[0]
+    summary.title = "New snapshot with no current parse"
+    with Session(db) as session, session.begin():
+        paths = save_categories(session, AUDIT_INSTANCE, kb, tree)
+        save_article(session, source=AUDIT_INSTANCE, kb_id=kb, summary=summary,
+                     fetched=fetched, fetched_at=when, paths=paths)
+    with pytest.raises(ValueError, match="Active chunk audit failed"):
+        search.similarity_search(query)

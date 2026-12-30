@@ -1,6 +1,6 @@
 # Enterprise Troubleshooting RAG Assistant — Interview Guide
 
-**30 December 2026 · Practical 12.9** · [Ingestion](#1-ingestion) · [Database](#2-database-aur-versioning) · [Parsing](#3-parsing) · [Chunking](#4-chunking) · [Verification](#5-verification) · [Embedding interview Q&A](#6-embedding-interview-qa)
+**31 December 2026 · [Phase 2 complete](practical-13.md#phase-2-checkpoint) · [Storage](#7-vector-storage--practical-13) · [Retrieval](#8-basic-vector-retrieval) · [Indexing](#9-vector-indexing)** · [Ingestion](#1-ingestion) · [Database](#2-database-aur-versioning) · [Parsing](#3-parsing) · [Chunking](#4-chunking) · [Verification](#5-verification) · [Embedding interview Q&A](#6-embedding-interview-qa)
 
 ## “Apna project explain karo” — 45-second answer
 
@@ -10,7 +10,9 @@
 >
 > Ek article mein warning aur solution same heading level par mile. Maine related sections ko saath rakha. Jab ek warning ko multiple chunks mein baantna pada, toh har tukde ko uska error code aur original article ka link diya.
 
-**Current scope** · [Quality audit](practical-11-quality.md) mein 7 chunks ki spacing ka issue mila. Chunker v1.0.1 ne 64 missing word boundaries ko zero kiya. Status REVIEW hai. Retrieval quality abhi measure karni hai.
+> Aaj 162 active chunks ke local embeddings pgvector mein stored hain. Same data dobara run kiya toh zero model calls lage. Ek error code par solution pehle rank par aaya, doosre par expected article Top 5 mein nahi tha. Isliye main storage correctness aur search relevance alag check karta hoon.
+
+**Current scope** · [Phase 2 report](practical-13.md) mein exact search, query plan aur limitations hain. Retriever ranked previews deta hai. Answer generation aur formal relevance benchmark pending hain.
 
 ## 1. Ingestion
 
@@ -705,6 +707,171 @@ KB0098331 · IDs 242, 243, 244 ek request mein bheje. 1.668 seconds mein 3 × 76
 > I tested exact formatting and hashes with synthetic inputs. Separately, I repeated a local embedding and checked cosine similarity. I also verified that oversized input failed explicitly.
 
 [Local smoke test](../tests/smoke_embeddings.py) · Same input ka cosine 1.000000000 tha. Oversized input par HTTP 400 aaya. [Practical 12 report](practical-12.md) mein model identity, tolerance aur run timings hain.
+
+## 7. Vector storage — Practical 13
+
+**Problem** · Practical 12 mein process band hote hi vectors release ho jaate the. Ab pehle database mein compatible row check karte hain. Sirf missing inputs local model ko jaate hain.
+
+```mermaid
+flowchart TD
+    A[Current audited chunk] --> B[Build input and config hashes]
+    B --> C{Exact identity stored?}
+    C -->|Yes| D[Validate and reuse]
+    C -->|No| E[Generate outside DB transaction]
+    E --> F{Source still current?}
+    F -->|Yes| G[Insert and verify before commit]
+    F -->|No| H[Abort and rerun]
+```
+
+### 19. Why pgvector and a separate embeddings table?
+
+> Our chunks already lived in PostgreSQL. A foreign key keeps each vector tied to its source. A separate table lets the same chunk have multiple encoder versions without overwriting the text or older vectors.
+
+Neon mein pgvector 0.8.7 shared schema `rag_vector` mein hai. [Migration](../migrations/versions/c0b943d57e13_chunk_embeddings.py) application table manage karti hai. Rollback par extension safe rehta hai. Chhote MVP mein config JSON har row ke saath rakha hai. Isse ek extra join bachta hai, storage mein repetition hoti hai.
+
+### 20. Why is a content hash insufficient?
+
+> A solution can stay unchanged while its error code or the encoder changes. I identify the source by chunk ID, the exact formatted text by input hash and the encoder contract by configuration hash.
+
+KB0098331 · Actual rows ke hash prefixes. Teeno ka model contract same hai.
+
+| Chunk | Index | Body hash | Input hash | Config hash |
+|---|---:|---|---|---|
+| 242 | 27 | fa7e2d408b | 86ed4c9f38 | 67a9818961 |
+| 243 | 28 | 375f907365 | 6112dcd2ca | 67a9818961 |
+| 244 | 29 | 42ffc7f305 | 7c75cc00be | 67a9818961 |
+
+243 ki body mein DgnV8_0215 missing tha. Enriched input mein code aaya. [Config](../rag/db/embeddings.py) mein artifact digest, Ollama version, precision, dimensions, pooling, normalization, options aur input strategy/version hain. Runtime version conservative pin hai. Upgrade se pehle compatibility review karo. Batch size aur keep-alive operational settings hain.
+
+| Kya badla? | Decision |
+|---|---|
+| Same ID, same input aur config | Stored vector verify karke reuse |
+| Sirf batch size ya excluded URL, ID unchanged | Reuse |
+| Included metadata se formatted text badla | New input hash, new row |
+| Approved model digest ya template version badla | New config hash, old row preserved |
+| New chunk ID, identical input bhi ho | Separate row per ID |
+| New source abhi parse nahi hua | Run roko, purana data fallback mat banao |
+| Model dimensions badle | Pehle schema review. Current column fixed at 768 |
+
+### 21. How do you prevent duplicate writes and stale results?
+
+> I check the active source snapshot again after inference. A composite primary key prevents duplicate rows. If another writer wins, I read back the row and compare its values. A conflict rolls back the batch.
+
+[Manual run](../rag/processing/save_embeddings.py) · `uv run python -m rag.processing.save_embeddings`. Pehla run 162 generated, 162 inserted, 16.008 s. HTTP blocked replay 162 reused, zero generated, zero inserts, 3.831 s. Source checksums unchanged. Float32 values 486 KiB, PostgreSQL total 856 KiB including indexes and auxiliary storage.
+
+**Trade-off** · Final transaction mein source tables par short SHARE locks hain. Writer active ho toh NOWAIT se run fail ho sakta hai. Concurrent workers duplicate inference kar sakte hain, unique key duplicate rows rokta hai. Ye MVP storage check hai. Exact search ka experiment neeche hai.
+
+## 8. Basic vector retrieval
+
+### 22. How did you verify exact cosine search?
+
+> I embedded the question locally and ranked current, compatible chunks by ascending cosine distance. I compared all 162 distances for each of four queries with independent Python calculations. The largest absolute error was below 0.0000002.
+
+[Entry point](../rag/retrieval/__main__.py) → [query prompt](../rag/retrieval/query_embedding.py) → [exact search](../rag/retrieval/vector_search.py). Similarity = 1 − distance. Float32 rounding ke liye 0.000001 tolerance rakhi. Equal distance par smaller chunk ID pehle. Incomplete coverage par search rukti hai. MVP mein har sawaal par current inputs ka audit hota hai, jo bade corpus par costly hoga.
+
+### 23. Does a correct distance calculation guarantee relevant results?
+
+> No. A nearest neighbour always exists in a nonempty corpus. It can still be irrelevant. I tested error codes, symptoms and an unrelated question separately.
+
+| Query | KB0098331 warning 27 | Solution 28 | Guidance 29 |
+|---|---:|---:|---:|
+| How do I resolve DgnV8_0215? | #31 | #1 | #4 |
+| Some levels cannot be found during synchronization. How can I resolve this? | #1 | #2 | #3 |
+
+Code-only query mein first two scores 0.530431 aur 0.530369 the, jabki second result ka code DgnV8_0209 tha. DgnV8_0132 query par KB0098314 top five mein nahi aaya. Cake question par bhi nearest result mila (0.098402). Ye diagnostic examples hain. Inse universal cutoff ya benchmark establish nahi hota.
+
+## 9. Vector indexing
+
+### 24. How do HNSW and IVFFlat find neighbours?
+
+> HNSW follows links between nearby vectors, starting on sparse upper layers and refining the search below. IVFFlat groups vectors around learned centres and scans the lists closest to the query. Both can miss a true neighbour.
+
+```mermaid
+flowchart LR
+    Q[Query vector] --> E[Exact]
+    Q --> H[HNSW]
+    Q --> I[IVFFlat]
+    E --> A[Compare every eligible vector]
+    H --> B[Upper layers] --> C[Explore nearby nodes]
+    I --> D[Compare centres] --> F[Scan selected lists]
+```
+
+| Index | Build ke waqt | Search ke waqt | Trade-off |
+|---|---|---|---|
+| HNSW | `m` connections aur `ef_construction` build candidates control karte hain | `ef_search` badhane se zyada candidates explore hote hain | Generally zyada memory aur build time, achha speed–recall trade-off |
+| IVFFlat | `lists` groups bante hain. Representative data chahiye | `probes` batata hai kitne groups scan karne hain | Kam build cost, lekin boundary ke paas ka match doosri list mein reh sakta hai |
+
+### 25. Are these indexes specific to OpenAI embeddings?
+
+> The encoder produces vectors. The database chooses how to index them. Both index types can work with compatible OpenAI vectors in pgvector. A model change also requires compatible document and query embeddings.
+
+Model same dimension de tab bhi embedding space alag ho sakta hai. Hamara current column `vector(768)` hai. Cosine ke liye pgvector index operator class `vector_cosine_ops` hai. [pgvector index guide](https://github.com/pgvector/pgvector#indexing) · [OpenAI embeddings guide](https://developers.openai.com/api/docs/guides/embeddings/)
+
+### 26. What did the PostgreSQL query plan show?
+
+> I measured the real Top 5 query before adding an approximate index. PostgreSQL scanned 162 embeddings, used the chunks primary key to fetch matching rows, counted the eligible rows and kept the five lowest distances. Median server execution was 1.448 ms over three runs.
+
+31 Dec 2026 · [Actual search](../rag/retrieval/vector_search.py) · “How do I resolve DgnV8_0215?” · Returned chunk IDs 243, 228, 246, 244, 251.
+
+```text
+Seq Scan on chunk_embeddings       162 rows
+  → Nested Loop + chunks_pkey      162 primary-key lookups
+  → WindowAgg                      162 rows, coverage count
+  → Sort (top-N heapsort)          5 best distances
+  → Limit                          5 results
+```
+
+`EXPLAIN` planner ka estimate dikhata hai. `EXPLAIN ANALYZE` query execute karke actual rows aur timing bhi dikhata hai. Same SQL aur parameters par read-only measurements liye.
+
+| Measurement | Time |
+|---|---:|
+| Server planning, 3 runs | 1.731 / 1.198 / 1.052 ms |
+| Server execution, 3 runs | 1.613 / 1.431 / 1.448 ms |
+| Original ranking SQL, client se execute aur response | 211.504 ms |
+| Poora similarity_search including connection, audit aur ranking | 3073.264 ms |
+| Query embedding including initialization aur checks, alag se | 1401.650 ms |
+
+Client measurements ek run ke hain. Ranking call poore search ke andar hai. Connection, network aur audit ka individual breakdown measure nahi kiya. Server timings alag EXPLAIN runs se hain.
+
+### 27. Why keep exact search, and when would you reconsider?
+
+> At 162 vectors the ranking SQL took under two milliseconds in these samples. I would profile the surrounding work first. For a larger corpus I would compare latency and recall against exact search with identical filters.
+
+B-tree se chunk ID lookup hua. Cosine ranking ke liye vector index abhi bana hi nahi hai. Planner chhoti table ke liye scan choose kar sakta hai. Current query mein `count(*) over()` ko sab eligible rows chahiye. ANN experiment se pehle coverage check, filters aur tie-break ordering ka plan inspect karenge.
+
+**Recall@5 example** · Agar exact Top 5 ke 4 results approximate Top 5 mein bhi hain, recall 4/5 = 80% hai. Ye example hai. MVP par ANN index ya recall experiment abhi nahi chalaya.
+
+### 28. How did you prove that stale vectors cannot win just because they score higher?
+
+> I gave two stale vectors a perfect cosine match in an isolated PostgreSQL schema. One had an old input hash, the other an old model configuration. With a current embedding missing, search stopped. Once coverage was complete, only the two current vectors returned, at distances 0.4 and 1.0.
+
+[Ranking test](../tests/test_parsed_storage.py#L229) · Equal scores par smaller chunk ID pehle aaya. Naya raw snapshot bina current parse ke aaya toh search ruk gayi. [Replay test](../tests/test_embedding_storage.py#L58) mein same input par HTTP aur write dono skip hue.
+
+31 Dec 2026 · Read-only MVP audit mein 162 active IDs ke 162 compatible vectors mile. Missing, duplicate, invalid dimensions/norm aur historical vector rows zero the. Ye storage aur ranking correctness ka check hai. Real users ko useful answers milte hain ya nahi, uske liye alag evaluation chahiye.
+
+### 29. What would you do when upgrading the embedding model?
+
+> I would version the encoder configuration, regenerate document embeddings in the new space and verify full coverage before switching queries. Equal dimensions alone do not guarantee compatibility. I would retain the previous rows for rollback and review the schema if dimensions changed.
+
+### 30. How do cosine distance and similarity differ?
+
+> For nonzero vectors, cosine similarity measures directional alignment. Cosine distance is one minus that similarity. I sort by increasing distance and break ties by chunk ID.
+
+Chunk 243 ka distance 0.469569 tha, similarity 0.530431. Ye correctness percentage nahi hai.
+
+### 31. Why might PostgreSQL choose a sequential scan even with an index?
+
+> The planner estimates the cost of competing plans. For a small table, reading it directly can cost less than following an index. Our measured query scanned all 162 vectors. We had no ANN index, so that observation alone cannot prove which plan would win with one.
+
+### 32. How would you measure ANN recall?
+
+> I would compare approximate and exact Top K IDs for the same query, filters and snapshot. With K eligible results, recall is the overlap divided by K. I would define a tie policy, repeat across representative queries and report latency alongside recall.
+
+### 33. How did you verify persistence beyond a row count?
+
+> I matched each current chunk, configuration and formatted input to a stored vector, checked its dimensions and norm, and compared values after insertion. I blocked HTTP on replay, checked source checksums and tested rollback and stale inputs in isolation.
+
+**Phase 2 takeaway** · 162 stored rows ka count akela kaafi nahi tha. Har active chunk ko uske sahi vector se match karna aur old versions ko exclude karna zaroori tha. [Evidence aur handoff](practical-13.md#phase-2-checkpoint)
 
 ---
 

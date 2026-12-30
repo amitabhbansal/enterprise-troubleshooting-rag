@@ -130,6 +130,11 @@ Remaining theory will be covered alongside practical implementation.
 
 ## Current task
 
-Phase 2, Practicals 01–12 complete. See [ingestion](docs/practical-09.md), [parsing](docs/practical-10.md), [chunk quality](docs/practical-11-quality.md) and [local embeddings and Practical 13 handoff](docs/practical-12.md). Keep processing manually triggered and scoped to the 16 MVP articles. The verified run generated 162 enriched 768-dimensional vectors in memory. No vectors were persisted. Wait for the Practical 13 brief before implementing vector storage.
+Practicals 01–13 complete through Phase 2, 31 December 2026. Begin with the [Phase 2 checkpoint](docs/practical-13.md#phase-2-checkpoint) and [interview guide](docs/project-interview-guide.md). Earlier evidence covers [ingestion](docs/practical-09.md), [parsing](docs/practical-10.md), [chunk quality](docs/practical-11-quality.md) and [local embeddings](docs/practical-12.md).
+
+- Keep the 16-article MVP and manually triggered workflow. Neon has 324 historical and current chunk rows combined, 162 active chunks and 162 compatible pgvector embeddings at the checkpoint. Reverify live counts before relying on them.
+- Preserve source history, model digest and input/configuration identity checks. The unchanged persistence replay required zero inference calls and inserts. Keep the shared rag_vector extension separate from app migrations.
+- Exact cosine retrieval returns ranked previews. ANN indexing was deferred. Query-time corpus audit overhead, error-code misses and unrelated results remain open. These samples do not establish a retrieval benchmark.
+- Wait for the Practical 14 brief before starting Phase 3. Background workers, Redis, Celery and incremental synchronization remain future work.
 
 Build evaluation incrementally. Practical 10 uses deterministic parsing tests. Later, evaluate retrieval and generation independently, then assess the pipeline with actual retrieved context and the RAG triad. At application level, cover correctness, completeness, citation accuracy, safety and operational metrics. Defer DeepEval installation until needed.

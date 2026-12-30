@@ -14,6 +14,13 @@ def migrate(connection: Connection | None) -> None:
         literal_binds=connection is None,
     )
     with context.begin_transaction():
+        # Expose extension types only for this migration transaction.
+        if connection is not None:
+            connection.exec_driver_sql(
+                "SELECT set_config('search_path', current_setting('search_path') || ', rag_vector', true)"
+            )
+        else:
+            context.execute("SET LOCAL search_path TO public, rag_vector")
         context.run_migrations()
 
 
